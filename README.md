@@ -130,10 +130,13 @@ PGDATABASE=fair PGSSLMODE=verify-full FAIR_MIGRATOR_PASSWORD_FILE=... ./bin/iam 
 PGDATABASE=fair PGSSLMODE=verify-full FAIR_MIGRATOR_PASSWORD_FILE=... ./bin/iam keys register -dir ./fair-keys
 
 # 3. Posture row-MAC key (F-015 T-09), once per install, as app_migrator with
-#    SET ROLE fair_owner. Generate the secret in the database (or pass 32+ bytes
-#    from your KMS); it never leaves it. Rotate: add a new key, then
+#    SET ROLE fair_owner. fairctl install generates it in Go from the FIPS module
+#    (F-014 T-17, internal/dbbootstrap.InstallMACKey: once, skipped when a key is
+#    active) and passes it to posture.add_mac_key; by hand, pass 32+ bytes from
+#    the FIPS module or your KMS, never authz.gen_random_bytes (OpenSSL, outside
+#    the module). Rotate: add a new key, then
 #    SELECT posture.retire_mac_key('<old id>'); rows signed by it still verify.
-#    SELECT posture.add_mac_key('k1', authz.gen_random_bytes(32));
+#    SELECT posture.add_mac_key('k1', '\x<64 hex digits from your KMS>'::bytea);
 #    Also record the deployment mode (F-015 T-15). Every service's
 #    FAIR_DEPLOYMENT_MODE (saas, self-hosted or air-gapped) must match it,
 #    an air-gapped install refuses outbound integrations, and in SaaS mode the posture service

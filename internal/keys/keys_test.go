@@ -626,3 +626,56 @@ func TestReportContextKeys(t *testing.T) {
 		t.Fatalf("second upgrade: %v %v", again, err)
 	}
 }
+
+// Generate makes Init's set in memory (F-014 T-17): written out, it passes
+// Check and holds exactly the files Init writes.
+func TestGenerateIsInitInMemory(t *testing.T) {
+	files, set, err := Generate(t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for p, b := range files {
+		if strings.Contains(p, `\`) || strings.HasPrefix(p, "/") {
+			t.Fatalf("path %q is not slash-separated and relative", p)
+		}
+		f := filepath.Join(dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Check(dir); err != nil {
+		t.Fatalf("generated set: %v", err)
+	}
+	ref := t.TempDir()
+	if _, err := Init(ref, t0); err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	_ = filepath.WalkDir(ref, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(ref, p)
+			want = append(want, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	var got []string
+	for p := range files {
+		got = append(got, p)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("Generate's files %v, Init's %v", got, want)
+	}
+	if set.JWT == "" || !bytes.Contains(files["gateway/jwt/"+set.JWT+".pem"], []byte("PRIVATE KEY")) {
+		t.Fatal("the gateway's signing key is missing")
+	}
+	again, _, _ := Generate(t0)
+	if bytes.Equal(again["gateway/secrets/session-pepper"], files["gateway/secrets/session-pepper"]) {
+		t.Fatal("two generated sets share a pepper")
+	}
+}

@@ -160,6 +160,23 @@ func Init(dir string, now time.Time) (Set, error) {
 			return Set{}, fmt.Errorf("keys: %s already exists; keys are never overwritten (use rotate, or upgrade to add a new service's keys)", filepath.Join(dir, p))
 		}
 	}
+	return initInto(&writer{}, dir, now)
+}
+
+// Generate creates the set Init creates, in memory only (F-014 T-17: fairctl
+// delivers it straight to the mode's key store, never to disk): each file's
+// content by its slash-separated path in a key directory,
+// <service>/<dir>/<file>.
+func Generate(now time.Time) (map[string][]byte, Set, error) {
+	w := &writer{mem: map[string][]byte{}}
+	s, err := initInto(w, "", now)
+	if err != nil {
+		return nil, Set{}, err
+	}
+	return w.mem, s, nil
+}
+
+func initInto(w *writer, dir string, now time.Time) (Set, error) {
 	s := Set{JWT: kid("jwt", now), Ticket: kid("ticket", now), DBContext: kid("ctx", now), Checkpoint: kid("checkpoint", now), ReportContext: kid("rctx", now)}
 	jwt, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -170,7 +187,6 @@ func Init(dir string, now time.Time) (Set, error) {
 		return Set{}, err
 	}
 	token := secret()
-	w := &writer{}
 	checkpoint, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return Set{}, err
@@ -676,14 +692,25 @@ func readPEM(file string) (*pem.Block, error) {
 }
 
 // writer writes key files 0600 in 0700 directories, stopping at the first
-// error. Without overwrite it refuses existing files.
+// error. Without overwrite it refuses existing files. With mem it keeps the
+// files in memory instead, by slash-separated path.
 type writer struct {
 	overwrite bool
 	err       error
+	mem       map[string][]byte
 }
 
 func (w *writer) file(path string, b []byte) {
 	if w.err != nil {
+		return
+	}
+	if w.mem != nil {
+		p := filepath.ToSlash(path)
+		if _, ok := w.mem[p]; ok && !w.overwrite {
+			w.err = fmt.Errorf("keys: %s written twice", p)
+			return
+		}
+		w.mem[p] = b
 		return
 	}
 	if w.err = os.MkdirAll(filepath.Dir(path), 0o700); w.err != nil {

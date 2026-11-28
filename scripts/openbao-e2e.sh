@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 # F-001 T-41 (design §10, self-hosted): the key delivery through OpenBao, live.
 #
-# Starts an OpenBao server (dev mode, on its own Docker network), creates the
-# installation's keys with `iam keys init`, loads them into OpenBao as
-# docs/install/keys.md describes, with the policies in deploy/k8s/keys/openbao,
-# and renders them with OpenBao Agent using the templates the sidecars use
-# (deploy/k8s/keys/openbao/*.ctmpl). Kubernetes auth is replaced by AppRole;
-# everything else is as deployed. Then checks:
+# Starts an OpenBao server (dev mode, on its own Docker network) and loads the
+# installation's keys into it the way fairctl's credentials step does
+# (F-014 T-17: internal/credentials generates them in memory from the FIPS
+# module and writes each key directory as one KV v2 entry, check-and-set 0;
+# run as its TestOpenBaoLive), or, with KEYS_FROM=iam, with `iam keys init`
+# and `bao kv put` as docs/install/keys.md describes. Then it applies the
+# policies in deploy/k8s/keys/openbao and renders the keys with OpenBao Agent
+# using the templates the sidecars use (deploy/k8s/keys/openbao/*.ctmpl).
+# Kubernetes auth is replaced by AppRole; everything else is as deployed.
+# Then checks:
 #   - the rendered directories pass `iam keys check` (complete, consistent,
-#     not open to others) and hold exactly the files iam keys init wrote;
+#     not open to others) and hold exactly the files that were loaded;
 #   - each service's role reads only its own keys;
 #   - after `iam keys rotate -kind jwt` and a reload, a new render holds the
 #     new signing key and still passes.
@@ -44,9 +48,11 @@ as65532() {
     -v "$(host "$W"):/w" -v "$(host "$REPO/deploy/k8s/keys/openbao"):/etc/openbao:ro" --entrypoint sh "$IMAGE" -c "$1"
 }
 
-echo "# building iam (linux, FIPS module)"
+KEYS_FROM="${KEYS_FROM:-installer}"
+echo "# building iam and the installer's credentials test (linux, FIPS module)"
 mkdir -p "$W/bin"
 (cd "$REPO" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFIPS140=v1.0.0 go build -o "$(host "$W/bin/iam")" ./cmd/iam)
+(cd "$REPO" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFIPS140=v1.0.0 go test -c -o "$(host "$W/bin/credentials.test")" ./internal/credentials)
 chmod 0777 "$W"
 
 docker network create "$NET" >/dev/null
@@ -59,10 +65,6 @@ done
 as65532 'bao status >/dev/null' || fail "OpenBao did not start"
 ok "OpenBao server up"
 
-# The installer's steps (docs/install/keys.md).
-as65532 '/w/bin/iam keys init -dir /w/src' >/dev/null
-ok "iam keys init"
-
 load() { # load <service/dir>...: one KV entry per directory, a field per file
   for e in "$@"; do
     as65532 "set -e; args=''; for f in /w/src/$e/*; do args=\"\$args \$(basename \$f)=@\$f\"; done; bao kv put secret/fair/$e \$args >/dev/null"
@@ -74,8 +76,21 @@ SERVICES="audit engine-gate gateway iam integrate notify posture risk"
 ENTRIES="audit/checkpoint audit/jwt engine-gate/tls gateway/jwt gateway/login-ticket gateway/secrets iam/jwt iam/login-ticket iam/secrets
   integrate/jwt integrate/secrets notify/jwt notify/webhook-secrets posture/jwt risk/engine-client risk/jwt risk/secrets"
 JWT_ENTRIES="audit/jwt gateway/jwt iam/jwt integrate/jwt notify/jwt posture/jwt risk/jwt"
-# shellcheck disable=SC2086
-load $ENTRIES
+if [ "$KEYS_FROM" = iam ]; then
+  # The manual steps (docs/install/keys.md).
+  as65532 '/w/bin/iam keys init -dir /w/src' >/dev/null
+  # shellcheck disable=SC2086
+  load $ENTRIES
+  ok "iam keys init, loaded with bao kv put"
+else
+  # fairctl's credentials step: generated in memory, written through the
+  # installer's OpenBao client; /w/src receives what it reads back.
+  as65532 "printf %s '$ROOT_TOKEN' > /w/token && FAIR_TEST_OPENBAO_ADDR=http://$SERVER:8200 FAIR_TEST_OPENBAO_TOKEN_FILE=/w/token \
+    FAIR_TEST_OPENBAO_KEYS_OUT=/w/src /w/bin/credentials.test -test.run '^TestOpenBaoLive\$' -test.v -test.count=1" >"$W/load.log" 2>&1 ||
+    { cat "$W/load.log" >&2; fail "installer-loaded keys"; }
+  grep -q -- '--- PASS: TestOpenBaoLive' "$W/load.log" || { cat "$W/load.log" >&2; fail "TestOpenBaoLive did not run"; }
+  ok "keys generated and loaded by the installer's credentials step (a second run created nothing)"
+fi
 as65532 "set -e; bao auth enable approle >/dev/null
   for s in $SERVICES; do
     bao policy write fair-\$s /etc/openbao/policy-\$s.hcl >/dev/null
@@ -121,8 +136,8 @@ as65532 '/w/bin/iam keys check -dir /w/rendered' >/dev/null || { as65532 '/w/bin
 ok "rendered keys pass iam keys check (complete, consistent, private)"
 
 sums='cd /w/$0 && find . -type f ! -name .rendered | sort | xargs sha256sum'
-[ "$(as65532 "sh -c '$sums' src")" = "$(as65532 "sh -c '$sums' rendered")" ] || fail "rendered files differ from iam keys init's"
-ok "rendered files are exactly iam keys init's"
+[ "$(as65532 "sh -c '$sums' src")" = "$(as65532 "sh -c '$sums' rendered")" ] || fail "rendered files differ from the loaded ones"
+ok "rendered files are exactly the loaded ones"
 
 modes="$(as65532 'find /w/rendered -type f ! -name .rendered -exec stat -c %a {} \; | sort -u')"
 [ "$modes" = "640" ] || fail "rendered modes: $modes"
