@@ -82,6 +82,9 @@ var (
 	ValidatingAdmissionPolicies     = Resource{Group: "admissionregistration.k8s.io", Version: "v1", Plural: "validatingadmissionpolicies"}
 	ValidatingWebhookConfigurations = Resource{Group: "admissionregistration.k8s.io", Version: "v1", Plural: "validatingwebhookconfigurations"}
 	ExternalSecrets                 = Resource{Group: "external-secrets.io", Version: "v1beta1", Plural: "externalsecrets", Namespaced: true}
+	// OpenShiftAPIServers is OpenShift's API server configuration: the
+	// preflight reads whether Secrets are encrypted in etcd (F-014 T-14).
+	OpenShiftAPIServers = Resource{Group: "config.openshift.io", Version: "v1", Plural: "apiservers"}
 )
 
 // Object is an API object: its metadata, and the whole object as JSON for
@@ -367,6 +370,30 @@ func (c *Client) List(ctx context.Context, r Resource, namespace string) ([]Obje
 		}
 		q.Set("continue", page.Metadata.Continue)
 	}
+}
+
+// Version is the API server's /version.
+type Version struct {
+	GitVersion string `json:"gitVersion"` // e.g. v1.34.2, v1.34.2+rke2r1
+	Platform   string `json:"platform"`
+}
+
+// ServerVersion reads the API server's /version (a GET, like every request
+// of this client) and the time the server's response carries (its Date
+// header; zero when absent): the preflight's kubernetes_version and
+// clock_skew checks (F-014 T-14).
+func (c *Client) ServerVersion(ctx context.Context) (Version, time.Time, error) {
+	resp, err := c.get(ctx, c.http, "/version", nil)
+	if err != nil {
+		return Version{}, time.Time{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	date, _ := http.ParseTime(resp.Header.Get("Date"))
+	var v Version
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&v); err != nil {
+		return Version{}, time.Time{}, fmt.Errorf("kube: /version: %w", err)
+	}
+	return v, date, nil
 }
 
 // Watch streams changes to r after resourceVersion to fn until ctx ends,

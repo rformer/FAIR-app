@@ -41,12 +41,12 @@ func chartPackage(t *testing.T) (dir, keyFile string) {
 	}
 	components := []string{"iam", "gateway", "posture", "posture-scanner", "fips-probe", "audit", "risk", "notify", "integrate",
 		"engine-gate", "engine", fleet.OpenBaoComponent, fleet.FairctlComponent, "postgres", "nats", "versitygw", "keycloak"}
-	var imgs, extra []rt.Image
+	var imgs, mirrors []rt.Image
 	for _, c := range components {
 		imgs = append(imgs, rt.Image{Component: c, Repository: fleet.DefaultRegistry + "/fair-" + c})
 	}
 	for _, tp := range third.Images {
-		extra = append(extra, rt.Image{Component: "mirror-" + tp.Name, Repository: fleet.DefaultRegistry + "/mirror/" + tp.Name})
+		mirrors = append(mirrors, rt.Image{Component: tp.Name, Repository: fleet.DefaultRegistry + "/mirror/" + tp.Name})
 	}
 	rbac, err := fleet.ReleaseRBAC(fleet.RBACSources{Deploy: []string{filepath.Join(repo, "deploy/k8s")},
 		Hooks: filepath.Join(repo, "deploy/k8s/hooks"), Bundled: filepath.Join(repo, "deploy/bundled")})
@@ -55,7 +55,7 @@ func chartPackage(t *testing.T) (dir, keyFile string) {
 	}
 	base := t.TempDir()
 	dir = filepath.Join(base, "fair-v1.2.3-airgap")
-	w := rt.Build(t, dir, rt.Release{Key: k, Release: "v1.2.3", Images: imgs, Extra: extra, Amend: func(m *releasemanifest.Manifest) {
+	w := rt.Build(t, dir, rt.Release{Key: k, Release: "v1.2.3", Images: imgs, Mirrors: mirrors, Amend: func(m *releasemanifest.Manifest) {
 		m.RBAC = rbac
 		m.EngineValidation = &releasemanifest.EngineValidation{Image: m.Images[releasemanifest.EngineComponent], SuiteVersion: "1",
 			EngineVersion: "1", Architecture: "amd64", Passed: true, RunAtUnixMS: 1, RecordSHA256: strings.Repeat("0", 64)}
@@ -63,8 +63,8 @@ func chartPackage(t *testing.T) (dir, keyFile string) {
 	mirror := map[string]string{}
 	all := maps.Clone(w.Images)
 	for _, tp := range third.Images {
-		mirror[tp.Image] = w.Extra["mirror-"+tp.Name]
-		all["mirror-"+tp.Name] = w.Extra["mirror-"+tp.Name]
+		mirror[tp.Image] = w.Mirrors[tp.Name]
+		all[tp.Name] = w.Mirrors[tp.Name]
 	}
 	src := filepath.Join(t.TempDir(), "chart")
 	if err := fleet.RenderChart(fleet.ChartOptions{Options: fleet.Options{Release: "v1.2.3", Images: w.Images, Deploy: filepath.Join(repo, "deploy/k8s"),
@@ -80,6 +80,14 @@ func chartPackage(t *testing.T) (dir, keyFile string) {
 		t.Fatal(err)
 	}
 	if _, err := chartutil.Save(ch, filepath.Join(dir, "chart")); err != nil {
+		t.Fatal(err)
+	}
+	// The supported platforms, as T-10's package carries them.
+	pb, err := os.ReadFile(filepath.Join(repo, "deploy", "platforms.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "platforms.json"), pb, 0o600); err != nil { // #nosec G703 -- a test file in t.TempDir()
 		t.Fatal(err)
 	}
 	pm := &releaseverify.PackageManifest{Format: releaseverify.PackageFormat, Release: "v1.2.3", SourceDate: "2026-11-20T10:00:00Z",
@@ -111,6 +119,24 @@ func newCluster(t *testing.T) *cluster {
 	if err := s.AddYAML(bytes.NewReader(chartgate.CompliantCluster)); err != nil {
 		t.Fatal(err)
 	}
+	// What the cluster checks (T-14) also read: the node's kubelet and
+	// heartbeat (the compliant cluster's node, label kept) and a
+	// NetworkPolicy-enforcing plugin.
+	if err := s.AddYAML(strings.NewReader(`
+apiVersion: v1
+kind: Node
+metadata: { name: node-0, labels: { fair-platform.io/fips: attested } }
+status:
+  nodeInfo: { kubeletVersion: v1.34.1 }
+  conditions: [{ type: Ready, status: "True", lastHeartbeatTime: "2026-01-01T00:00:00Z" }]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: { name: calico-node, namespace: kube-system }
+spec: { template: { spec: { containers: [{ name: calico-node, image: quay.io/calico/node:v3.29.1 }] } } }
+`)); err != nil {
+		t.Fatal(err)
+	}
 	c := &cluster{methods: map[string]int{}}
 	c.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c.mu.Lock()
@@ -118,6 +144,10 @@ func newCluster(t *testing.T) *cluster {
 		c.mu.Unlock()
 		if r.Method != http.MethodGet {
 			http.Error(w, "read only", http.StatusMethodNotAllowed)
+			return
+		}
+		if r.URL.Path == "/version" {
+			_ = json.NewEncoder(w).Encode(map[string]string{"gitVersion": "v1.34.1", "platform": "linux/amd64"})
 			return
 		}
 		for _, res := range objreader.Resources {
@@ -182,21 +212,48 @@ func preflightSchema(t *testing.T) *jsonschema.Schema {
 	return s
 }
 
-// T-13 (AC-15, AC-21, AC-54): fairctl preflight verifies the package,
-// renders its chart with the decisions' values, reads the cluster through
-// the kubeconfig with GET requests only, prints the report (plain lines or
-// one JSON document) and exits 1 when refused; before install the
-// release's own endpoints cannot be reached, so tls_endpoints refuses.
+// openBaoDecisions are the example decisions with the brought OpenBao at a
+// test server answering its health as unsealed, and its CA where the
+// decisions name it.
+func openBaoDecisions(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/sys/health" {
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	// Without the private registry: the chart would re-root the images,
+	// which image_digests reports as not the release's (a T-13 open item).
+	p := decisionsFile(t, strings.NewReplacer("https://openbao.example.com:8200", srv.URL, "registry: registry.example.com/fair\n", ""))
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(p), "certs"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(p), "certs", "openbao-ca.pem"), ca, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// T-13, T-14 (AC-15 to AC-17, AC-21, AC-54): fairctl preflight verifies the
+// package, renders its chart with the decisions' values, reads the cluster
+// through the kubeconfig with GET requests only, prints the report (plain
+// lines or one JSON document) and exits 0 when it passes, 1 when refused.
+// Before install the release's own endpoints cannot be reached: they are
+// shown as not assessed (design §3.7), so a fresh compliant cluster passes.
 func TestPreflightCommand(t *testing.T) {
 	pkg, key := chartPackage(t)
-	decisions := decisionsFile(t, nil)
+	decisions := openBaoDecisions(t)
 	c := newCluster(t)
 	args := []string{"preflight", "-kubeconfig", c.kubeconfig, "-decisions", decisions, "-package", pkg, "-key", key}
 
 	r := fairctl(t, nil, args...)
 	noEscapes(t, r)
-	if r.code != exitRefused || !strings.Contains(r.stdout, "result: refused") || !strings.Contains(r.stdout, "release: v1.2.3") ||
-		!strings.Contains(r.stdout, "ok: pod_security_admission") || !strings.Contains(r.stdout, "FAIL: tls_endpoints: endpoint/") {
+	if r.code != exitOK || !strings.Contains(r.stdout, "result: passed") || !strings.Contains(r.stdout, "release: v1.2.3") ||
+		!strings.Contains(r.stdout, "ok: pod_security_admission") || !strings.Contains(r.stdout, "not assessed: tls_endpoints: endpoint/") ||
+		!strings.Contains(r.stdout, "ok: kubernetes_version") || !strings.Contains(r.stdout, "ok: network_plugin") ||
+		!strings.Contains(r.stdout, "ok: secret_store") || strings.Contains(r.stdout, "FAIL") {
 		t.Fatalf("exit %d\n%s\nstderr: %s", r.code, r.stdout, r.stderr)
 	}
 	t.Logf("%s", r.stdout)
@@ -215,7 +272,7 @@ func TestPreflightCommand(t *testing.T) {
 		} `json:"report"`
 	}
 	_ = json.Unmarshal([]byte(j.stdout), &doc)
-	if j.code != exitRefused || doc.Report.Purpose != "check" || doc.Report.Mode != "self-hosted" || doc.Report.Profile != "fedramp-moderate" {
+	if j.code != exitOK || doc.Report.Result != "passed" || doc.Report.Purpose != "check" || doc.Report.Mode != "self-hosted" || doc.Report.Profile != "fedramp-moderate" {
 		t.Fatalf("%d %+v", j.code, doc)
 	}
 	c.mu.Lock()
@@ -256,6 +313,19 @@ func TestPreflightCommand(t *testing.T) {
 		// Decisions the chart refuses (no API server range).
 		nocidr := decisionsFile(t, strings.NewReplacer("  api_server_cidr: 10.0.0.0/24\n", ""))
 		check(t, fairctl(t, nil, append(without("decisions"), "-decisions", nocidr)...), exitUsage, "do not give the chart's values")
+		// A brought key store that cannot be reached: secret_store refuses.
+		gone := decisionsFile(t, strings.NewReplacer("https://openbao.example.com:8200", "https://127.0.0.1:1"))
+		if err := os.MkdirAll(filepath.Join(filepath.Dir(gone), "certs"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(filepath.Dir(gone), "certs", "openbao-ca.pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.srv.Certificate().Raw}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if r := fairctl(t, nil, append(without("decisions"), "-decisions", gone)...); r.code != exitRefused || !strings.Contains(r.stdout, "FAIL: secret_store: keystore/openbao") || !strings.Contains(r.stdout, "result: refused") {
+			t.Fatalf("exit %d\n%s%s", r.code, r.stdout, r.stderr)
+		}
+		// The key store's CA file missing: a usage error.
+		check(t, fairctl(t, nil, append(without("decisions"), "-decisions", decisionsFile(t, nil))...), exitUsage, "key_store.ca_file")
 		// An unreachable cluster: exit 4.
 		down := newCluster(t)
 		down.srv.Close()

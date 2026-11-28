@@ -1,0 +1,24 @@
+# F-014 T-14 (see pass.yaml): kind's default kindnet (no NetworkPolicy
+# enforcement), Kubernetes 1.27 (below the minimum), the node's clock far
+# ahead, Secrets encryption neither shown nor attested.
+kind: FixtureCluster
+metadata: { name: preflight }
+version: v1.27.3
+---
+apiVersion: v1
+kind: Node
+metadata:
+  name: fair-control-plane
+  labels: { kubernetes.io/hostname: fair-control-plane }
+spec: { providerID: kind://docker/fair/fair-control-plane }
+status:
+  nodeInfo: { kubeletVersion: v1.27.3 }
+  conditions: [{ type: Ready, status: "True", lastHeartbeatTime: "2099-01-01T00:00:00Z" }]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: { name: kindnet, namespace: kube-system }
+spec:
+  template:
+    spec:
+      containers: [{ name: kindnet-cni, image: docker.io/kindest/kindnetd:v20241108-5c6d2daf }]

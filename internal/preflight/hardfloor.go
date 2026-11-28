@@ -11,6 +11,8 @@ import (
 type Context struct {
 	Mode    string
 	Profile string // a posture profile identifier
+
+	release *releaseContext // what the release creates (nil for purpose upgrade)
 }
 
 // fipsProfile reports whether the profile requires FIPS on the hard floor:

@@ -82,6 +82,9 @@ type NodeFIPS struct {
 type Attestations struct {
 	PodSecurity       *Attestation       `yaml:"pod_security"` // cluster-wide pod security admission
 	StorageEncryption []ClassAttestation `yaml:"storage_encryption"`
+	// SecretsEncryption: the cluster encrypts Secrets at rest (etcd), where
+	// the API does not show it (preflight secret_store, F-014 T-14).
+	SecretsEncryption *Attestation `yaml:"secrets_encryption"`
 }
 
 // Attestation is a reasoned statement.
@@ -485,6 +488,9 @@ func (d *Decisions) Check() []Problem {
 	}
 	if a := d.Attestations.PodSecurity; a != nil {
 		reason("attestations.pod_security.reason", a.Reason)
+	}
+	if a := d.Attestations.SecretsEncryption; a != nil {
+		reason("attestations.secrets_encryption.reason", a.Reason)
 	}
 	classes := map[string]bool{}
 	for i, c := range d.Attestations.StorageEncryption {

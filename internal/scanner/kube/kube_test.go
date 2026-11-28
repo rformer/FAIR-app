@@ -149,3 +149,23 @@ func TestRequiresHTTPSAndCA(t *testing.T) {
 		t.Fatal("missing CA accepted")
 	}
 }
+
+// ServerVersion is a GET of /version; it returns the version and the time
+// the server's response carries (F-014 T-14: kubernetes_version, clock_skew).
+func TestServerVersion(t *testing.T) {
+	f, c, _ := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/version" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Date", "Fri, 27 Nov 2026 10:00:00 GMT")
+		_, _ = fmt.Fprint(w, `{"gitVersion":"v1.34.2+rke2r1","platform":"linux/amd64"}`)
+	})
+	v, date, err := c.ServerVersion(context.Background())
+	if err != nil || v.GitVersion != "v1.34.2+rke2r1" || v.Platform != "linux/amd64" || date.UTC().Format("2006-01-02T15:04:05") != "2026-11-27T10:00:00" {
+		t.Fatalf("%+v %v %v", v, date, err)
+	}
+	if reqs := f.requests(); len(reqs) != 1 || !strings.HasPrefix(reqs[0], "GET /version? ") {
+		t.Fatalf("requests %v", reqs)
+	}
+}

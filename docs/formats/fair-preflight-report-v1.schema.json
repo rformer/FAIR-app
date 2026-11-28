@@ -29,7 +29,7 @@
         "title": { "type": "string" },
         "source": { "enum": ["drift", "preflight"] },
         "controls": { "$ref": "#/$defs/controls" },
-        "result": { "enum": ["passed", "failed", "overridden", "error", "not_applicable"] },
+        "result": { "enum": ["passed", "failed", "overridden", "error", "not_applicable", "not_assessed"] },
         "error": { "type": "string" },
         "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
         "observations": { "type": "array", "items": { "$ref": "#/$defs/observation" } }
@@ -38,7 +38,7 @@
     "finding": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["subject", "severity", "controls", "detail", "remediation", "hard_floor", "overridden"],
+      "required": ["subject", "severity", "controls", "detail", "remediation", "hard_floor", "overridden", "not_assessed"],
       "properties": {
         "subject": { "type": "string" },
         "severity": { "enum": ["low", "medium", "high", "critical"] },
@@ -46,7 +46,9 @@
         "detail": { "type": "object" },
         "remediation": { "type": "string" },
         "hard_floor": { "type": "boolean" },
-        "overridden": { "type": "boolean" }
+        "overridden": { "type": "boolean" },
+        "not_assessed": { "type": "boolean" },
+        "not_assessed_reason": { "type": "string", "minLength": 1 }
       }
     },
     "observation": {
@@ -55,7 +57,7 @@
       "required": ["subject", "method", "detail"],
       "properties": {
         "subject": { "type": "string" },
-        "method": { "enum": ["verified", "attested"] },
+        "method": { "enum": ["verified", "attested", "recognized"] },
         "detail": { "type": "object" }
       }
     },
@@ -68,7 +70,7 @@
         "subject": { "type": "string" },
         "reason": { "type": "string" },
         "applied": { "type": "boolean" },
-        "refusal": { "enum": ["matches no failed finding", "SaaS allows no override", "on the hard floor: no override"] }
+        "refusal": { "enum": ["matches no failed finding", "SaaS allows no override", "on the hard floor: no override", "not assessed before install"] }
       }
     }
   }

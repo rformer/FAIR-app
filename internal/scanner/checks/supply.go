@@ -85,6 +85,24 @@ func imageDigests(cfg Config) check {
 // (by name), used when no object carries AnnotationVerifiesSignatures.
 var knownVerifiers = []string{"policy.sigstore.dev", "sigstore", "connaisseur", "ratify"}
 
+// VerifiesSignatures reports whether an admission configuration (its
+// annotations, its name and its webhooks' names) is an image signature
+// verifier, as signature_admission decides it (the preflight's
+// admission_policy, F-014 T-14, uses the same rule).
+func VerifiesSignatures(annotations map[string]string, names ...string) bool {
+	if annotations[AnnotationVerifiesSignatures] == "true" {
+		return true
+	}
+	for _, n := range names {
+		for _, k := range knownVerifiers {
+			if strings.Contains(n, k) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // 6. An admission policy verifies image signatures, and fails closed.
 func signatureAdmission() check {
 	c := check{Meta: Meta{ID: "signature_admission", Title: "Admission verifies image signatures",
@@ -120,13 +138,7 @@ func signatureAdmission() check {
 				for _, w := range a.Webhooks {
 					names = append(names, w.Name)
 				}
-				verifier := a.Metadata.Annotations[AnnotationVerifiesSignatures] == "true"
-				for _, n := range names {
-					for _, k := range knownVerifiers {
-						verifier = verifier || strings.Contains(n, k)
-					}
-				}
-				if !verifier {
+				if !VerifiesSignatures(a.Metadata.Annotations, names...) {
 					continue
 				}
 				found = append(found, res.Plural+"/"+a.Metadata.Name)

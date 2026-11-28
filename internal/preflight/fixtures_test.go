@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/rformer/fair-app/internal/releasemanifest"
+	"github.com/rformer/fair-app/internal/scanner"
 	"github.com/rformer/fair-app/internal/scanner/kube"
 	"github.com/rformer/fair-app/internal/scanner/objreader"
 )
@@ -70,6 +71,7 @@ func yamlFile(t *testing.T, file string) []map[string]any {
 type fixture struct {
 	all       []map[string]any // the objects as given (workloads not yet applied)
 	notServed []kube.Resource
+	version   string // the API server's /version gitVersion (testdata/<distribution>/<variant>.yaml)
 }
 
 func loadFixture(t *testing.T, distro, variant string) fixture {
@@ -97,6 +99,11 @@ func loadFixture(t *testing.T, distro, variant string) fixture {
 	for _, d := range yamlFile(t, filepath.Join(root, "internal/scanner/checks/testdata", distro, variant+".yaml")) {
 		add(d)
 	}
+	// The preflight-only checks' cluster facts (T-14), which the drift
+	// checks do not read.
+	for _, d := range yamlFile(t, filepath.Join("testdata", distro, variant+".yaml")) {
+		add(d)
+	}
 	if variant == "pass" {
 		for _, d := range referenceWorkloads(t) {
 			add(d)
@@ -109,6 +116,9 @@ func loadFixture(t *testing.T, distro, variant string) fixture {
 			continue
 		}
 		if k.kind == "FixtureCluster" {
+			if v, ok := d["version"].(string); ok {
+				f.version = v
+			}
 			for _, p := range strings.Fields(fmt.Sprint(d["notServed"])) {
 				for _, r := range objreader.Resources {
 					if r.Plural == p {
@@ -172,11 +182,6 @@ func platform(o map[string]any) bool {
 	return false
 }
 
-func str(v any, path ...string) string {
-	s, _ := dig(v, path...).(string)
-	return s
-}
-
 // set serves objects as a cluster does.
 func set(t *testing.T, objs []map[string]any, notServed []kube.Resource) *objreader.Set {
 	t.Helper()
@@ -190,26 +195,76 @@ func set(t *testing.T, objs []map[string]any, notServed []kube.Resource) *objrea
 	return s
 }
 
+// clusterOptions are the cluster checks' options for a distribution
+// fixture: the repository's platforms.json, and for kind and RKE2 (whose API
+// does not show it) Secrets encryption attested on the pass fixtures.
+func clusterOptions(t *testing.T, distro, variant string) ClusterOptions {
+	t.Helper()
+	o := ClusterOptions{Platforms: platforms(t)}
+	if variant == "pass" && distro != "openshift" {
+		o.SecretsEncryption = "etcd encryption is configured by the platform team"
+	}
+	return o
+}
+
+func platforms(t *testing.T) *Platforms {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(root, "deploy", PlatformsFile)) // #nosec G304 -- the repository's file
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := ParsePlatforms(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// versioned is a reader that also answers ServerVersion, as kube.Client
+// does: the version given and the current time.
+type versioned struct {
+	scanner.Reader
+	version string
+	at      func() time.Time
+}
+
+func (v versioned) ServerVersion(context.Context) (kube.Version, time.Time, error) {
+	at := time.Now
+	if v.at != nil {
+		at = v.at
+	}
+	return kube.Version{GitVersion: v.version}, at(), nil
+}
+
 // --- a recording API server --------------------------------------------------
 
 // apiServer serves a set as the Kubernetes API does (lists by group,
 // version, resource and namespace; watches as empty streams; 404 for what
-// is not served; Secrets 403) and records every request.
+// is not served; Secrets 403; /version with the fixture's version) and
+// records every request.
 type apiServer struct {
-	srv  *httptest.Server
-	mu   sync.Mutex
-	reqs []string // "METHOD path?query"
+	srv     *httptest.Server
+	mu      sync.Mutex
+	reqs    []string // "METHOD path?query"
+	version string   // /version's gitVersion ("": 404)
 }
 
-func newAPIServer(t *testing.T, s *objreader.Set) *apiServer {
+func newAPIServer(t *testing.T, s *objreader.Set, version ...string) *apiServer {
 	t.Helper()
 	a := &apiServer{}
+	if len(version) > 0 {
+		a.version = version[0]
+	}
 	a.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		a.reqs = append(a.reqs, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery)
 		a.mu.Unlock()
 		if r.Method != http.MethodGet {
 			http.Error(w, "read-only test server", http.StatusMethodNotAllowed)
+			return
+		}
+		if r.URL.Path == "/version" && a.version != "" {
+			_ = json.NewEncoder(w).Encode(map[string]string{"gitVersion": a.version, "platform": "linux/amd64"})
 			return
 		}
 		res, ns, ok := resourceOf(r.URL.Path)
@@ -293,7 +348,7 @@ func (a *apiServer) requests() []string {
 }
 
 // readOnly fails unless every request was a GET list or watch, none of
-// Secrets.
+// Secrets, or the GET of /version.
 func (a *apiServer) readOnly(t *testing.T) {
 	t.Helper()
 	reqs := a.requests()
@@ -306,7 +361,7 @@ func (a *apiServer) readOnly(t *testing.T) {
 		if method != http.MethodGet || strings.HasSuffix(p, "/secrets") {
 			t.Errorf("a request that is not a read: %s", r)
 		}
-		if _, _, ok := resourceOf(p); !ok {
+		if _, _, ok := resourceOf(p); !ok && p != "/version" {
 			t.Errorf("a request for no list or watch: %s", r)
 		}
 	}

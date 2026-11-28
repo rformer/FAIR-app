@@ -20,7 +20,7 @@ F-014 T-12 (design §3.4, AC-14). `fairctl install -decisions FILE` and `fairctl
 | `admin` | the first Platform Admin: `email`, `subject` (their IdP subject) |
 | `scanner` | `access`: `grant` (with `manifest_sha256`, the permission manifest accepted) or `decline` |
 | `node_fips` | `evidence`: `probe`, or `attest` with a `reason` |
-| `attestations` | `pod_security` (`reason`), `storage_encryption` (`class`, `reason` each); recorded "attested, not verified" |
+| `attestations` | `pod_security` (`reason`), `storage_encryption` (`class`, `reason` each), `secrets_encryption` (`reason`: the cluster encrypts Secrets at rest where its API does not show it; preflight `secret_store`); recorded "attested, not verified" |
 | `break_glass` | `enabled`; when on, `reason` and `holders` (emails) |
 | `overrides` | `check`, `subject`, `reason` each; never the hard floor; none in SaaS |
 | `sizes` | `audit_storage_quota` (`500Gi`), `replicas` (Deployment: 2 to 20) |

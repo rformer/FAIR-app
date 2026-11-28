@@ -34,6 +34,10 @@ const (
 	ResultOverridden    = "overridden" // failed, every finding overridden
 	ResultError         = "error"      // could not run (never passed)
 	ResultNotApplicable = "not_applicable"
+	// ResultNotAssessed: every finding is about what the release itself
+	// creates, not assessed before install (design §3.7; never passed,
+	// never refusing).
+	ResultNotAssessed = "not_assessed"
 )
 
 // Redacted replaces a detail value that looks secret.
@@ -74,10 +78,16 @@ type Finding struct {
 	Remediation string          `json:"remediation"`
 	HardFloor   bool            `json:"hard_floor"`
 	Overridden  bool            `json:"overridden"`
+	// NotAssessed marks a finding about what the release itself creates
+	// (its endpoints; probe-evidenced node FIPS) in an install or check
+	// run: shown, never passed, never refusing; NotAssessedReason says why.
+	NotAssessed       bool   `json:"not_assessed"`
+	NotAssessedReason string `json:"not_assessed_reason,omitempty"`
 }
 
-// Observation records how a passing subject was assessed ("verified" or
-// "attested").
+// Observation records how a passing subject was assessed: "verified",
+// "attested" or "recognized" (identified from what the cluster serves, not
+// exercised: network_plugin without the install-time probe).
 type Observation struct {
 	Subject string          `json:"subject"`
 	Method  string          `json:"method"`
@@ -105,6 +115,11 @@ func (r *CheckResult) fill(c Check, res scanner.Result, err error, ctx Context) 
 			fd.Controls = []string{}
 		}
 		fd.HardFloor = c.floor != nil && c.floor(fd, ctx)
+		if c.pending != nil && ctx.release != nil {
+			if why := c.pending(fd, ctx.release); why != "" {
+				fd.NotAssessed, fd.NotAssessedReason = true, why
+			}
+		}
 		r.Findings = append(r.Findings, fd)
 	}
 	for _, ob := range res.Observations {
@@ -113,8 +128,13 @@ func (r *CheckResult) fill(c Check, res scanner.Result, err error, ctx Context) 
 	sort.SliceStable(r.Findings, func(i, j int) bool { return r.Findings[i].Subject < r.Findings[j].Subject })
 	sort.SliceStable(r.Observations, func(i, j int) bool { return r.Observations[i].Subject < r.Observations[j].Subject })
 	r.Result = ResultPassed
-	if len(r.Findings) > 0 {
-		r.Result = ResultFailed
+	for _, f := range r.Findings {
+		switch {
+		case !f.NotAssessed:
+			r.Result = ResultFailed
+		case r.Result == ResultPassed:
+			r.Result = ResultNotAssessed
+		}
 	}
 }
 
@@ -125,7 +145,7 @@ func (r *Report) applyOverrides(ovs []Override) {
 	r.Overrides = []OverrideResult{}
 	for _, o := range ovs {
 		or := OverrideResult{Override: Override{Check: o.Check, Subject: redactText(o.Subject), Reason: redactText(o.Reason)}}
-		matched, floor := false, false
+		matched, floor, pending := false, false, false
 		for i := range r.Checks {
 			c := &r.Checks[i]
 			if c.ID != o.Check {
@@ -134,6 +154,10 @@ func (r *Report) applyOverrides(ovs []Override) {
 			for j := range c.Findings {
 				f := &c.Findings[j]
 				if f.Subject != o.Subject {
+					continue
+				}
+				if f.NotAssessed {
+					pending = true
 					continue
 				}
 				matched = true
@@ -148,6 +172,8 @@ func (r *Report) applyOverrides(ovs []Override) {
 			}
 		}
 		switch {
+		case !matched && pending:
+			or.Refusal = "not assessed before install"
 		case !matched:
 			or.Refusal = "matches no failed finding"
 		case r.Mode == ModeSaaS:
@@ -170,7 +196,7 @@ func (r *Report) applyOverrides(ovs []Override) {
 		}
 		all := true
 		for _, f := range c.Findings {
-			all = all && f.Overridden
+			all = all && (f.Overridden || f.NotAssessed)
 		}
 		if !all {
 			r.Result = Refused
@@ -183,8 +209,9 @@ func (r *Report) applyOverrides(ovs []Override) {
 	}
 }
 
-// Failures are the findings not overridden and the checks that could not
-// run, as "check subject" pairs (subject "" for an error).
+// Failures are the findings neither overridden nor not assessed and the
+// checks that could not run, as "check subject" pairs (subject "" for an
+// error).
 func (r *Report) Failures() [][2]string {
 	var out [][2]string
 	for _, c := range r.Checks {
@@ -192,7 +219,7 @@ func (r *Report) Failures() [][2]string {
 			out = append(out, [2]string{c.ID, ""})
 		}
 		for _, f := range c.Findings {
-			if !f.Overridden {
+			if !f.Overridden && !f.NotAssessed {
 				out = append(out, [2]string{c.ID, f.Subject})
 			}
 		}

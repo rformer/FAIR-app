@@ -116,7 +116,17 @@ func preflightCmd(e *env, args []string) int {
 		return out.Fail(name, exitRefused, installer.CodeRefused, "the package manifest: "+err.Error())
 	}
 	var chart string
+	var platforms *preflight.Platforms
 	for _, f := range pm.Files {
+		if f.Path == preflight.PlatformsFile {
+			b, err := os.ReadFile(filepath.Join(pkg, preflight.PlatformsFile)) // #nosec G304 -- the verified package
+			if err != nil {
+				return out.Fail(name, exitRefused, installer.CodeRefused, err.Error())
+			}
+			if platforms, err = preflight.ParsePlatforms(b); err != nil {
+				return out.Fail(name, exitRefused, installer.CodeRefused, err.Error())
+			}
+		}
 		if path.Base(f.Path) == chartgate.ChartFile(m.Release) {
 			if chart != "" {
 				return out.Fail(name, exitRefused, installer.CodeRefused, "the package holds more than one chart")
@@ -151,11 +161,23 @@ func preflightCmd(e *env, args []string) int {
 	for _, ov := range d.Overrides {
 		overrides = append(overrides, preflight.Override{Check: ov.Check, Subject: ov.Subject, Reason: ov.Reason})
 	}
+	// The cluster checks' view of the decisions (T-14). The preflight alone
+	// is read only: no network probe.
+	cl := preflight.ClusterOptions{Platforms: platforms, KeyStore: preflight.KeyStore{Kind: d.KeyStore.Kind, Address: d.KeyStore.Address,
+		Bundled: d.Dependencies.OpenBao.Bundled}}
+	if d.KeyStore.CAFile != "" {
+		if cl.KeyStore.CA, err = os.ReadFile(d.Path(d.KeyStore.CAFile)); err != nil { // #nosec G304 G703 -- the operator's decisions name the file
+			return out.Fail(name, exitUsage, installer.CodeUsage, "key_store.ca_file: "+err.Error())
+		}
+	}
+	if a := d.Attestations.SecretsEncryption; a != nil {
+		cl.SecretsEncryption = a.Reason
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), preflightTimeout)
 	defer cancel()
 	rep, err := preflight.Run(ctx, preflight.Options{Live: live, Objects: objs, Scope: s.Scope,
 		Config:  checks.Config{Manifest: manifest, PSADefault: s.PSADefault, IngressEndpoints: s.IngressEndpoints},
-		Release: m.Release, Purpose: preflight.PurposeCheck, Mode: *mode, Profile: d.Profile, Overrides: overrides})
+		Release: m.Release, Purpose: preflight.PurposeCheck, Mode: *mode, Profile: d.Profile, Overrides: overrides, Cluster: cl})
 	if errors.Is(err, preflight.ErrUnreachable) {
 		return out.Fail(name, installer.ExitUnreachable, installer.CodeUnreachable, err.Error())
 	} else if err != nil {
@@ -203,6 +225,10 @@ func writePreflight(out *installer.Output, r *preflight.Report, rec *preflight.R
 			continue
 		}
 		for _, f := range c.Findings {
+			if f.NotAssessed {
+				out.Line("not assessed: %s: %s [%s]: %s", c.ID, f.Subject, f.Severity, f.NotAssessedReason)
+				continue
+			}
 			mark := ""
 			switch {
 			case f.Overridden:

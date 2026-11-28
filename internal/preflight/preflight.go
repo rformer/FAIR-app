@@ -30,6 +30,14 @@
 // on an override naming its check and subject with a reason (design §3.8;
 // recording overrides as deployment exceptions is T-16), and SaaS takes no
 // override at all.
+//
+// T-14 adds the cluster checks (cluster.go, egress.go: kubernetes_version,
+// network_plugin with the install-time probe pair of netprobe.go,
+// admission_policy, secret_store, clock_skew, no_egress) and the rule for
+// what the release itself creates (release.go): in an install or check
+// run, findings that only say one of the release's own endpoints, or
+// probe-evidenced node FIPS, cannot be assessed yet are reported
+// not_assessed, never passed and never refusing.
 package preflight
 
 import (
@@ -84,6 +92,9 @@ type Check struct {
 
 	// floor classifies a finding for the hard floor (nil: never on it).
 	floor func(f Finding, c Context) bool
+	// pending returns why a finding about what the release itself creates
+	// is not assessed before install ("" when it is assessed; release.go).
+	pending func(f Finding, rc *releaseContext) string
 	// run is a preflight-only check's body (nil for drift checks, which
 	// run through checks.Catalog).
 	run func(ctx context.Context, in Input) (scanner.Result, error)
@@ -94,12 +105,23 @@ func (c Check) AppliesTo(mode string) bool {
 	return len(c.Modes) == 0 || slices.Contains(c.Modes, mode)
 }
 
-// Input is what a preflight-only check reads (T-14, T-15 extend it with
-// the decisions and the dependency connections).
+// Input is what a preflight-only check reads (T-15 extends it with the
+// dependency connections).
 type Input struct {
 	Reader scanner.Reader // the overlay: the live cluster with the release applied
-	Scope  scanner.Scope
-	Mode   string
+	// Live is the cluster as it runs (what the API serves, not what the
+	// release will add); it may also tell the API server's version and
+	// time (kube.Client's ServerVersion).
+	Live                   scanner.Reader
+	Scope                  scanner.Scope
+	Mode, Purpose, Profile string
+	// Release are the release's objects as applied (objreader.Applied).
+	Release []map[string]any
+	Cluster ClusterOptions
+	// Probe is the install-time network probe's outcome (nil: not run).
+	Probe    *ProbeResult
+	ProbeErr error
+	Now      func() time.Time
 }
 
 // only are the preflight-only checks, in registration order.
@@ -134,7 +156,7 @@ func Checks() []Check {
 	var out []Check
 	for _, m := range checks.Metas() {
 		out = append(out, Check{ID: m.ID, Title: m.Title, Controls: slices.Clone(m.Controls), Remediation: m.Remediation,
-			Anchor: m.ID, Source: SourceDrift, floor: driftFloor[m.ID]})
+			Anchor: m.ID, Source: SourceDrift, floor: driftFloor[m.ID], pending: driftPending[m.ID]})
 	}
 	for _, c := range only {
 		c.Controls = slices.Clone(c.Controls)
@@ -171,6 +193,8 @@ type Options struct {
 	Release, Purpose, Mode, Profile string
 	// Overrides name failed findings to proceed past.
 	Overrides []Override
+	// Cluster configures the preflight-only cluster checks (T-14).
+	Cluster ClusterOptions
 	// Timeout bounds each check (default 2 minutes, the scanner's).
 	Timeout time.Duration
 	Now     func() time.Time
@@ -220,6 +244,15 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		}
 	}
 	reader := objreader.Overlay(o.Live, set)
+	rc := newReleaseContext(ctx, o.Purpose, o.Live, o.Objects, o.Config.IngressEndpoints)
+	in := Input{Reader: reader, Live: o.Live, Scope: o.Scope, Mode: o.Mode, Purpose: o.Purpose, Profile: o.Profile,
+		Release: applied, Cluster: o.Cluster, Now: now}
+	// The install-time network probe (D-OQ6): only when installing, and
+	// only when the caller gives it write access; every other run is read
+	// only.
+	if o.Purpose == PurposeInstall && o.Cluster.NetworkProbe != nil {
+		in.Probe, in.ProbeErr = RunNetworkProbe(ctx, *o.Cluster.NetworkProbe, o.Mode)
+	}
 
 	drift := map[string]scanner.Check{}
 	for _, c := range checks.Catalog(o.Config) {
@@ -232,6 +265,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		results[i] = CheckResult{ID: c.ID, Title: c.Title, Source: c.Source, Controls: c.Controls}
 		if !c.AppliesTo(o.Mode) {
 			results[i].Result = ResultNotApplicable
+			results[i].Findings, results[i].Observations = []Finding{}, []Observation{}
 			continue
 		}
 		wg.Add(1)
@@ -242,13 +276,13 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 			var res scanner.Result
 			var err error
 			if c.run != nil {
-				res, err = c.run(cctx, Input{Reader: reader, Scope: o.Scope, Mode: o.Mode})
+				res, err = c.run(cctx, in)
 			} else if d, ok := drift[c.ID]; ok {
 				res, err = d.Run(cctx, reader, o.Scope)
 			} else {
 				err = errors.New("not in the deployment check catalog")
 			}
-			results[i].fill(c, res, err, Context{Mode: o.Mode, Profile: o.Profile})
+			results[i].fill(c, res, err, Context{Mode: o.Mode, Profile: o.Profile, release: rc})
 		}()
 	}
 	wg.Wait()

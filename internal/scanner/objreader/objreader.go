@@ -29,9 +29,10 @@ import (
 	"github.com/rformer/fair-app/internal/scanner/kube"
 )
 
-// Resources maps each kind the deployment checks read (scanner.Access) and
-// the workload kinds to its API resource. Objects of other kinds are not
-// served (the checks never read them).
+// Resources maps each kind the deployment checks read (scanner.Access), the
+// workload kinds and what the preflight's cluster checks also read
+// (OpenShift's APIServer configuration, F-014 T-14) to its API resource.
+// Objects of other kinds are not served (the checks never read them).
 var Resources = map[string]kube.Resource{
 	"Namespace":                      kube.Namespaces,
 	"Node":                           kube.Nodes,
@@ -51,6 +52,7 @@ var Resources = map[string]kube.Resource{
 	"ValidatingAdmissionPolicy":      kube.ValidatingAdmissionPolicies,
 	"ValidatingWebhookConfiguration": kube.ValidatingWebhookConfigurations,
 	"ExternalSecret":                 kube.ExternalSecrets,
+	"APIServer":                      kube.OpenShiftAPIServers,
 }
 
 // HookAnnotation marks a Helm hook.

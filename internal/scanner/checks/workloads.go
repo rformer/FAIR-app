@@ -169,10 +169,15 @@ func nodeFIPS() check {
 	return c
 }
 
+// ProbeAbsent is node_fips's detail "probe" for a node without a fips-probe
+// pod (the preflight reports it not assessed when the release deploys
+// fips-probe, F-014 T-14).
+const ProbeAbsent = "no fips-probe pod on this node"
+
 func probeState(s string) string {
 	switch s {
 	case "":
-		return "no fips-probe pod on this node"
+		return ProbeAbsent
 	case "not ready":
 		return "fips-probe not ready: the kernel FIPS flag is not 1, or unreadable"
 	}

@@ -78,8 +78,13 @@ func drift(t *testing.T, cluster *objreader.Set, cfg checks.Config) (findings, o
 	return findings, observations
 }
 
+// reportKeys are the drift checks' findings and observations of a report
+// (the preflight-only checks have no drift counterpart).
 func reportKeys(r *Report) (findings, observations []string) {
 	for _, c := range r.Checks {
+		if c.Source != SourceDrift {
+			continue
+		}
 		for _, f := range c.Findings {
 			findings = append(findings, key(c.ID, f.Severity, f.Subject, f.Controls, string(f.Detail), f.Remediation))
 		}
@@ -138,39 +143,54 @@ func TestPreflightMatchesDrift(t *testing.T) {
 				if len(cluster) == 0 || len(release) == 0 {
 					t.Fatalf("the split is empty: %d cluster, %d release objects", len(cluster), len(release))
 				}
-				for name, c := range map[string]struct{ live, release []map[string]any }{
-					"cluster without the platform plus the release": {cluster, release},
-					"empty cluster plus the fixture":                {nil, f.all},
-					"installed (nothing to apply)":                  {applied, nil},
+				// Purpose upgrade assesses as drift does; once installed,
+				// nothing is still to be created, so every purpose does.
+				for name, c := range map[string]struct {
+					live, release []map[string]any
+					purposes      []string
+				}{
+					"cluster without the platform plus the release": {cluster, release, []string{PurposeUpgrade}},
+					"empty cluster plus the fixture":                {nil, f.all, []string{PurposeUpgrade}},
+					"installed (nothing to apply)":                  {applied, nil, []string{PurposeUpgrade, PurposeInstall, PurposeCheck}},
 				} {
-					t.Run(name, func(t *testing.T) {
-						api := newAPIServer(t, set(t, c.live, f.notServed))
-						rep, err := Run(context.Background(), Options{Live: api.client(t), Objects: c.release, Config: cfg, Scope: fixtureScope,
-							Release: manifest.Release, Purpose: PurposeCheck, Mode: ModeSelfHosted, Profile: "enterprise-baseline"})
-						if err != nil {
-							t.Fatal(err)
-						}
-						gotF, gotO := reportKeys(rep)
-						if !slices.Equal(gotF, wantF) {
-							t.Errorf("findings differ\npreflight:\n  %s\ndrift:\n  %s", strings.Join(gotF, "\n  "), strings.Join(wantF, "\n  "))
-						}
-						if !slices.Equal(gotO, wantO) {
-							t.Errorf("observations differ\npreflight: %v\ndrift: %v", gotO, wantO)
-						}
-						for _, ch := range rep.Checks {
-							if ch.Result == ResultError {
-								t.Errorf("%s could not run: %s", ch.ID, ch.Error)
+					for _, purpose := range c.purposes {
+						t.Run(name+"/"+purpose, func(t *testing.T) {
+							api := newAPIServer(t, set(t, c.live, f.notServed), f.version)
+							rep, err := Run(context.Background(), Options{Live: api.client(t), Objects: c.release, Config: cfg, Scope: fixtureScope,
+								Release: manifest.Release, Purpose: purpose, Mode: ModeSelfHosted, Profile: "enterprise-baseline",
+								Cluster: clusterOptions(t, d.name, variant)})
+							if err != nil {
+								t.Fatal(err)
 							}
-						}
-						want := Passed
-						if variant == "fail" {
-							want = Refused
-						}
-						if rep.Result != want {
-							t.Errorf("result %s, want %s", rep.Result, want)
-						}
-						api.readOnly(t)
-					})
+							gotF, gotO := reportKeys(rep)
+							if !slices.Equal(gotF, wantF) {
+								t.Errorf("findings differ\npreflight:\n  %s\ndrift:\n  %s", strings.Join(gotF, "\n  "), strings.Join(wantF, "\n  "))
+							}
+							if !slices.Equal(gotO, wantO) {
+								t.Errorf("observations differ\npreflight: %v\ndrift: %v", gotO, wantO)
+							}
+							for _, ch := range rep.Checks {
+								if ch.Result == ResultError {
+									t.Errorf("%s could not run: %s", ch.ID, ch.Error)
+								}
+							}
+							want := Passed
+							if variant == "fail" {
+								want = Refused
+							}
+							if rep.Result != want {
+								t.Errorf("result %s, want %s; failures %v", rep.Result, want, rep.Failures())
+							}
+							for _, ch := range rep.Checks {
+								for _, fd := range ch.Findings {
+									if fd.NotAssessed {
+										t.Errorf("%s %s not assessed in a %s run", ch.ID, fd.Subject, purpose)
+									}
+								}
+							}
+							api.readOnly(t)
+						})
+					}
 				}
 			})
 		}
@@ -192,7 +212,7 @@ func TestPreflightReadOnly(t *testing.T) {
 	}
 	api.readOnly(t)
 	for _, r := range api.requests() {
-		if !strings.Contains(r, "limit=500") {
+		if !strings.Contains(r, "limit=500") && r != "GET /version?" {
 			t.Errorf("not a list: %s", r)
 		}
 	}
@@ -335,7 +355,8 @@ func TestOverridesAndHardFloor(t *testing.T) {
 	}
 	cfg := checks.Config{Manifest: fixtureManifest(t), Dial: routes(t, applied)}
 	run := func(mode, profile string, ov []Override) *Report {
-		r, err := Run(context.Background(), Options{Live: set(t, nil, f.notServed), Objects: f.all, Config: cfg, Scope: fixtureScope,
+		r, err := Run(context.Background(), Options{Live: versioned{Reader: set(t, nil, f.notServed), version: f.version}, Objects: f.all, Config: cfg, Scope: fixtureScope,
+			Cluster: clusterOptions(t, "kind", "fail"),
 			Release: "1.0.0", Purpose: PurposeInstall, Mode: mode, Profile: profile, Overrides: ov})
 		if err != nil {
 			t.Fatal(err)
@@ -411,7 +432,8 @@ func TestOverridesAndHardFloor(t *testing.T) {
 		}
 		trimmed.all = append(trimmed.all, o)
 	}
-	rr, err := Run(context.Background(), Options{Live: set(t, nil, trimmed.notServed), Objects: trimmed.all, Config: cfg, Scope: fixtureScope,
+	rr, err := Run(context.Background(), Options{Live: versioned{Reader: set(t, nil, trimmed.notServed), version: f.version}, Objects: trimmed.all, Config: cfg, Scope: fixtureScope,
+		Cluster: clusterOptions(t, "kind", "fail"),
 		Release: "1.0.0", Purpose: PurposeInstall, Mode: ModeSelfHosted, Profile: "fedramp-moderate", Overrides: above})
 	if err != nil {
 		t.Fatal(err)
@@ -467,7 +489,8 @@ func TestReportRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
-	r, err := Run(context.Background(), Options{Live: set(t, nil, f.notServed), Objects: f.all, Scope: fixtureScope,
+	r, err := Run(context.Background(), Options{Live: versioned{Reader: set(t, nil, f.notServed), version: f.version}, Objects: f.all, Scope: fixtureScope,
+		Cluster: clusterOptions(t, "openshift", "fail"),
 		Config:  checks.Config{Manifest: fixtureManifest(t), Dial: routes(t, applied)},
 		Release: "1.0.0", Purpose: PurposeUpgrade, Mode: ModeSelfHosted, Profile: "cmmc-l2-r2", Now: func() time.Time { return now },
 		Overrides: []Override{{Check: "storage_encryption", Subject: "storageclass/gp2-csi", Reason: "encrypted by the array"}}})
