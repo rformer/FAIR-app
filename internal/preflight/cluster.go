@@ -723,7 +723,8 @@ func maxClockSkew(profile string) time.Duration {
 // audit.max_clock_skew of the installer's, allowing for the request's round
 // trip and Date's one-second resolution, and no node's last heartbeat is
 // later than the API server's time by more than that (a node clock ahead).
-// The database's and the stores' clocks are the dependency checks' (T-15).
+// Given the dependencies (T-15), the database's and the object store's
+// clocks too (dependencyClocks).
 func runClockSkew(ctx context.Context, in Input) (scanner.Result, error) {
 	var res scanner.Result
 	c := clockSkewCheck
@@ -775,5 +776,7 @@ func runClockSkew(ctx context.Context, in Input) (scanner.Result, error) {
 			}
 		}
 	}
+	dc := dependencyClocks(ctx, in, bound, now)
+	res.Findings, res.Observations = append(res.Findings, dc.Findings...), append(res.Observations, dc.Observations...)
 	return res, nil
 }

@@ -99,6 +99,27 @@ func (p *probeResult) add(severity, problem string) {
 	}
 }
 
+// TLSProbe is tls_endpoints' assessment of one endpoint.
+type TLSProbe struct {
+	Problems []string  // sorted; none when the endpoint passes
+	Severity string    // the highest problem's ("" when none)
+	Version  string    // the negotiated version (when a TLS 1.2+ handshake happened)
+	Suite    string    // the negotiated cipher suite
+	NotAfter time.Time // the certificate's expiry (zero when none was presented)
+}
+
+// ProbeTLS runs tls_endpoints' probe on one endpoint, the same code the
+// drift check runs, for the installer's dependency checks (F-014 T-15,
+// design §3.7: "the TLS probe of tls_endpoints reused for every dependency
+// endpoint"). cfg.Dial may open a protocol's plaintext preamble first
+// (PostgreSQL's SSLRequest, NATS's INFO) and return the connection where
+// the TLS handshake begins.
+func ProbeTLS(ctx context.Context, cfg Config, addr, host string) TLSProbe {
+	r := probeEndpoint(ctx, cfg, addr, host)
+	sort.Strings(r.problems)
+	return TLSProbe{Problems: r.problems, Severity: r.severity, Version: r.version, Suite: r.suite, NotAfter: r.notAfter}
+}
+
 func probeEndpoint(ctx context.Context, cfg Config, addr, host string) probeResult {
 	var res probeResult
 	conn, err := cfg.dial(ctx, addr)

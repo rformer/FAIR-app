@@ -38,6 +38,9 @@
 // run, findings that only say one of the release's own endpoints, or
 // probe-evidenced node FIPS, cannot be assessed yet are reported
 // not_assessed, never passed and never refusing.
+//
+// T-15 adds the dependency checks (deps*.go, capacity.go), run when the
+// run is given the decisions' dependencies (Options.Dependencies).
 package preflight
 
 import (
@@ -98,6 +101,9 @@ type Check struct {
 	// run is a preflight-only check's body (nil for drift checks, which
 	// run through checks.Catalog).
 	run func(ctx context.Context, in Input) (scanner.Result, error)
+	// deps marks a dependency check (T-15): it runs only when the run is
+	// given the dependencies (Options.Dependencies), else not_applicable.
+	deps bool
 }
 
 // AppliesTo reports whether the check runs in a mode.
@@ -122,6 +128,9 @@ type Input struct {
 	Probe    *ProbeResult
 	ProbeErr error
 	Now      func() time.Time
+	// Deps are the dependencies the decisions name (T-15; nil: a run of
+	// the cluster checks only).
+	Deps *Dependencies
 }
 
 // only are the preflight-only checks, in registration order.
@@ -195,6 +204,10 @@ type Options struct {
 	Overrides []Override
 	// Cluster configures the preflight-only cluster checks (T-14).
 	Cluster ClusterOptions
+	// Dependencies configure the dependency checks (T-15; DependenciesFrom
+	// the decisions). Nil runs the cluster alone: the dependency checks
+	// are reported not_applicable (fairctl always gives them).
+	Dependencies *Dependencies
 	// Timeout bounds each check (default 2 minutes, the scanner's).
 	Timeout time.Duration
 	Now     func() time.Time
@@ -246,7 +259,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	reader := objreader.Overlay(o.Live, set)
 	rc := newReleaseContext(ctx, o.Purpose, o.Live, o.Objects, o.Config.IngressEndpoints)
 	in := Input{Reader: reader, Live: o.Live, Scope: o.Scope, Mode: o.Mode, Purpose: o.Purpose, Profile: o.Profile,
-		Release: applied, Cluster: o.Cluster, Now: now}
+		Release: applied, Cluster: o.Cluster, Now: now, Deps: o.Dependencies}
 	// The install-time network probe (D-OQ6): only when installing, and
 	// only when the caller gives it write access; every other run is read
 	// only.
@@ -263,7 +276,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	var wg sync.WaitGroup
 	for i, c := range reg {
 		results[i] = CheckResult{ID: c.ID, Title: c.Title, Source: c.Source, Controls: c.Controls}
-		if !c.AppliesTo(o.Mode) {
+		if !c.AppliesTo(o.Mode) || (c.deps && o.Dependencies == nil) {
 			results[i].Result = ResultNotApplicable
 			results[i].Findings, results[i].Observations = []Finding{}, []Observation{}
 			continue

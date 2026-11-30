@@ -85,6 +85,9 @@ type Attestations struct {
 	// SecretsEncryption: the cluster encrypts Secrets at rest (etcd), where
 	// the API does not show it (preflight secret_store, F-014 T-14).
 	SecretsEncryption *Attestation `yaml:"secrets_encryption"`
+	// PostgresFIPS: a brought (managed) PostgreSQL runs its cryptography in
+	// FIPS mode, where preflight cannot show it (postgres_fips, F-014 T-15).
+	PostgresFIPS *Attestation `yaml:"postgres_fips"`
 }
 
 // Attestation is a reasoned statement.
@@ -491,6 +494,12 @@ func (d *Decisions) Check() []Problem {
 	}
 	if a := d.Attestations.SecretsEncryption; a != nil {
 		reason("attestations.secrets_encryption.reason", a.Reason)
+	}
+	if a := d.Attestations.PostgresFIPS; a != nil {
+		reason("attestations.postgres_fips.reason", a.Reason)
+		if d.Dependencies.Postgres.Bundled {
+			bad("attestations.postgres_fips", "only for a brought PostgreSQL (the bundled one is checked)")
+		}
 	}
 	classes := map[string]bool{}
 	for i, c := range d.Attestations.StorageEncryption {

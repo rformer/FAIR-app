@@ -161,8 +161,9 @@ func preflightCmd(e *env, args []string) int {
 	for _, ov := range d.Overrides {
 		overrides = append(overrides, preflight.Override{Check: ov.Check, Subject: ov.Subject, Reason: ov.Reason})
 	}
-	// The cluster checks' view of the decisions (T-14). The preflight alone
-	// is read only: no network probe.
+	// The cluster checks' view of the decisions (T-14) and the dependencies
+	// (T-15: read only too). The preflight alone is read only: no network
+	// probe.
 	cl := preflight.ClusterOptions{Platforms: platforms, KeyStore: preflight.KeyStore{Kind: d.KeyStore.Kind, Address: d.KeyStore.Address,
 		Bundled: d.Dependencies.OpenBao.Bundled}}
 	if d.KeyStore.CAFile != "" {
@@ -177,7 +178,8 @@ func preflightCmd(e *env, args []string) int {
 	defer cancel()
 	rep, err := preflight.Run(ctx, preflight.Options{Live: live, Objects: objs, Scope: s.Scope,
 		Config:  checks.Config{Manifest: manifest, PSADefault: s.PSADefault, IngressEndpoints: s.IngressEndpoints},
-		Release: m.Release, Purpose: preflight.PurposeCheck, Mode: *mode, Profile: d.Profile, Overrides: overrides, Cluster: cl})
+		Release: m.Release, Purpose: preflight.PurposeCheck, Mode: *mode, Profile: d.Profile, Overrides: overrides, Cluster: cl,
+		Dependencies: preflight.DependenciesFrom(d)})
 	if errors.Is(err, preflight.ErrUnreachable) {
 		return out.Fail(name, installer.ExitUnreachable, installer.CodeUnreachable, err.Error())
 	} else if err != nil {

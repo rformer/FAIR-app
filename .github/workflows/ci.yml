@@ -67,6 +67,14 @@ jobs:
         env:
           CGO_ENABLED: "1"
         run: go test -race -count=1 -coverprofile=coverage.out ./...
+      # F-014 T-15: the preflight dependency checks against real servers on
+      # their own network (PostgreSQL 16 with and without TLS, versitygw,
+      # NATS plain and TLS).
+      - name: Preflight dependency checks
+        run: |
+          eval "$(bash scripts/preflight-deps-test.sh start)"
+          go test -count=1 -v -run TestPreflightDependencies ./internal/preflight/
+          bash scripts/preflight-deps-test.sh stop
       - name: Database and worker tests
         env:
           FAIR_TEST_PG: "1"

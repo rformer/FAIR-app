@@ -215,6 +215,10 @@ func readCredential(file, what string) (string, error) {
 	return v, nil
 }
 
+// ErrNoBucket is returned by CheckBucket and CheckVersioned for a bucket
+// that does not exist (F-014 T-15: preflight tells it from a refusal).
+var ErrNoBucket = errors.New("objstore: the bucket does not exist")
+
 // ErrNotWORM is returned by CheckBucket for a bucket that cannot hold
 // write-once objects.
 var ErrNotWORM = errors.New("objstore: the bucket does not have versioning and Object Lock enabled")
@@ -228,7 +232,7 @@ func (s *Store) CheckBucket(ctx context.Context) error {
 		return fmt.Errorf("objstore: bucket %s: %w", s.bucket, err)
 	}
 	if !ok {
-		return fmt.Errorf("objstore: bucket %s does not exist", s.bucket)
+		return fmt.Errorf("%w (%s)", ErrNoBucket, s.bucket)
 	}
 	v, err := s.c.GetBucketVersioning(ctx, s.bucket)
 	if err != nil {
@@ -261,7 +265,7 @@ func (s *Store) CheckVersioned(ctx context.Context) error {
 		return fmt.Errorf("objstore: bucket %s: %w", s.bucket, err)
 	}
 	if !ok {
-		return fmt.Errorf("objstore: bucket %s does not exist", s.bucket)
+		return fmt.Errorf("%w (%s)", ErrNoBucket, s.bucket)
 	}
 	v, err := s.c.GetBucketVersioning(ctx, s.bucket)
 	if err != nil {

@@ -127,6 +127,7 @@ apiVersion: v1
 kind: Node
 metadata: { name: node-0, labels: { fair-platform.io/fips: attested } }
 status:
+  allocatable: { cpu: "64", memory: 256Gi }
   nodeInfo: { kubeletVersion: v1.34.1 }
   conditions: [{ type: Ready, status: "True", lastHeartbeatTime: "2026-01-01T00:00:00Z" }]
 ---
@@ -213,28 +214,55 @@ func preflightSchema(t *testing.T) *jsonschema.Schema {
 }
 
 // openBaoDecisions are the example decisions with the brought OpenBao at a
-// test server answering its health as unsealed, and its CA where the
-// decisions name it.
-func openBaoDecisions(t *testing.T) string {
+// test server answering its health as unsealed and the administrative
+// token's lookup, its CA and the credential files where the decisions name
+// them, and an audit quota the bundled database holds. Without further
+// replacements (more), the PostgreSQL and object store are the bundled
+// ones, not assessed before install (T-15).
+func openBaoDecisions(t *testing.T, more ...string) string {
 	t.Helper()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/sys/health" {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sys/health":
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/auth/token/lookup-self" && r.Header.Get("X-Vault-Token") == "preflight-admin-token":
+			_, _ = w.Write([]byte(`{"data":{"policies":["root"],"ttl":0}}`))
+		default:
 			http.NotFound(w, r)
 		}
 	}))
 	t.Cleanup(srv.Close)
 	// Without the private registry: the chart would re-root the images,
 	// which image_digests reports as not the release's (a T-13 open item).
-	p := decisionsFile(t, strings.NewReplacer("https://openbao.example.com:8200", srv.URL, "registry: registry.example.com/fair\n", ""))
-	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
-	if err := os.MkdirAll(filepath.Join(filepath.Dir(p), "certs"), 0o750); err != nil {
-		t.Fatal(err)
+	repl := []string{"https://openbao.example.com:8200", srv.URL, "registry: registry.example.com/fair\n", "",
+		"audit_storage_quota: 500Gi", "audit_storage_quota: 20Gi"}
+	if len(more) == 0 {
+		repl = append(repl, broughtPostgres, "  postgres:\n    bundled: true\n",
+			broughtStore, "  object_store:\n    bundled: true\n    audit_bucket: fair-audit\n    report_bucket: fair-reports\n")
 	}
-	if err := os.WriteFile(filepath.Join(filepath.Dir(p), "certs", "openbao-ca.pem"), ca, 0o600); err != nil {
-		t.Fatal(err)
+	p := decisionsFile(t, strings.NewReplacer(append(repl, more...)...))
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	dir := filepath.Dir(p)
+	for _, d := range []string{"certs", "secrets"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, b := range map[string][]byte{"certs/openbao-ca.pem": ca, "secrets/openbao-admin-token": []byte("preflight-admin-token\n"),
+		"secrets/oidc-client-secret": []byte("not-a-real-client-secret\n")} {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return p
 }
+
+// The example decisions' brought PostgreSQL and object store.
+const (
+	broughtPostgres = "  postgres:\n    host: db.example.com\n    port: 5432\n    database: fair\n    admin_user: fair_admin\n" +
+		"    admin_password_file: secrets/postgres-admin-password\n    ca_file: certs/postgres-ca.pem\n"
+	broughtStore = "  object_store:\n    endpoint: https://s3.example.com\n    region: us-east-1\n    audit_bucket: fair-audit\n" +
+		"    report_bucket: fair-reports\n    worm_bucket: fair-audit-worm\n    access_key_file: secrets/s3-access-key\n    secret_key_file: secrets/s3-secret-key\n"
+)
 
 // T-13, T-14 (AC-15 to AC-17, AC-21, AC-54): fairctl preflight verifies the
 // package, renders its chart with the decisions' values, reads the cluster
@@ -253,7 +281,9 @@ func TestPreflightCommand(t *testing.T) {
 	if r.code != exitOK || !strings.Contains(r.stdout, "result: passed") || !strings.Contains(r.stdout, "release: v1.2.3") ||
 		!strings.Contains(r.stdout, "ok: pod_security_admission") || !strings.Contains(r.stdout, "not assessed: tls_endpoints: endpoint/") ||
 		!strings.Contains(r.stdout, "ok: kubernetes_version") || !strings.Contains(r.stdout, "ok: network_plugin") ||
-		!strings.Contains(r.stdout, "ok: secret_store") || strings.Contains(r.stdout, "FAIL") {
+		!strings.Contains(r.stdout, "ok: secret_store") || !strings.Contains(r.stdout, "ok: keystore_access") || !strings.Contains(r.stdout, "ok: capacity") ||
+		!strings.Contains(r.stdout, "not assessed: postgres_tls: postgres/bundled") || !strings.Contains(r.stdout, "not assessed: audit_store: store/bundled") ||
+		strings.Contains(r.stdout, "FAIL") {
 		t.Fatalf("exit %d\n%s\nstderr: %s", r.code, r.stdout, r.stderr)
 	}
 	t.Logf("%s", r.stdout)
@@ -322,6 +352,14 @@ func TestPreflightCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 		if r := fairctl(t, nil, append(without("decisions"), "-decisions", gone)...); r.code != exitRefused || !strings.Contains(r.stdout, "FAIL: secret_store: keystore/openbao") || !strings.Contains(r.stdout, "result: refused") {
+			t.Fatalf("exit %d\n%s%s", r.code, r.stdout, r.stderr)
+		}
+		// A brought PostgreSQL that cannot be reached, and its password file
+		// missing (T-15): the dependency checks refuse.
+		pg := openBaoDecisions(t, "host: db.example.com", "host: 127.0.0.1", "port: 5432", "port: 1")
+		if r := fairctl(t, nil, append(without("decisions"), "-decisions", pg)...); r.code != exitRefused ||
+			!strings.Contains(r.stdout, "FAIL: postgres_tls: postgres/127.0.0.1:1") ||
+			!strings.Contains(r.stdout, "FAIL: keystore_access: file/dependencies.postgres.admin_password_file") {
 			t.Fatalf("exit %d\n%s%s", r.code, r.stdout, r.stderr)
 		}
 		// The key store's CA file missing: a usage error.
