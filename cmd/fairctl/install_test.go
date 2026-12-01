@@ -96,6 +96,11 @@ func TestInstallCommand(t *testing.T) {
 	decisions := openBaoDecisions(t)
 	c := newCluster(t)
 	logFile := filepath.Join(t.TempDir(), "fair-install.log")
+	// The runner over a read-only cluster: without the provisioning first
+	// (the real one, T-18b, writes; the kind install is T-18c's).
+	withProvisioning := provision
+	provision = func(*env, *installer.Decisions, kubeFlags) (Provisioning, error) { return Provisioning{}, nil }
+	t.Cleanup(func() { provision = withProvisioning })
 	args := []string{"install", "-kubeconfig", c.kubeconfig, "-decisions", decisions, "-package", pkg, "-key", key, "-log", logFile}
 
 	r := fairctl(t, nil, args...)

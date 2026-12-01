@@ -24,7 +24,7 @@ F-014 T-12 (design §3.4, AC-14). `fairctl install -decisions FILE` and `fairctl
 | `break_glass` | `enabled`; when on, `reason` and `holders` (emails) |
 | `overrides` | `check`, `subject`, `reason` each; never the hard floor; none in SaaS |
 | `sizes` | `audit_storage_quota` (`500Gi`), `replicas` (Deployment: 2 to 20) |
-| `hosts` | `platform`, `ingress`, `keycloak` (bundled Keycloak only), `ingress_cidr`, `api_server_cidr` (IPv4, /8 to /32) |
+| `hosts` | `platform`, `ingress`, `keycloak` (bundled Keycloak only), `ingress_cidr`, `api_server_cidr` (IPv4, /8 to /32); `internal_cidrs` (air-gapped only, and required there: the installation's internal networks, private IPv4 ranges inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16, at most 32; the chart narrows notify's and integrate's egress to them, F-014 design §3.7) |
 | `registry` | the private registry holding the images |
 | `key_store` | `kind`: `kubernetes-secrets` or `openbao` (brought: `address`, `ca_file`, `token_file`; bundled: none) |
 | `tls` | `issuer`: `installation-ca` (default), `cert-manager` (`cert_manager_issuer`) or `files` (`ca_file`, `cert_file`, `key_file`) |

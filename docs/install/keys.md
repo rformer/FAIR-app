@@ -97,7 +97,9 @@ A key directory made before F-002 has no `audit/`, one made before F-003 no `ris
        bound_service_account_namespaces=fair-platform audience=openbao token_policies=fair-engine-gate token_ttl=10m
      ```
 
-     Each service's role reads only its own entries. The engine pod has no egress except, with OpenBao, its agent's to OpenBao (`engine-egress-openbao` in `sidecars.yaml`). Put OpenBao's CA certificate in the ConfigMap `openbao-ca` (`ca.crt`), then apply `kubectl apply -k deploy/k8s/keys/openbao` and `sidecars.yaml`.
+     Each service's role reads only its own entries. The engine pod has no egress except, with OpenBao, its agent's to OpenBao (`engine-egress-openbao` in `sidecars.yaml`).
+
+     `fairctl install` does all of this itself (F-014 T-18b): with OpenBao as the key store it also writes the platform credentials (role passwords, TLS, store and NATS credentials, the export key, CA certificates) as entries `secret/fair/platform/<name>`, which the agents render into the volumes the services mount; it writes every `policy-*.hcl` (including `posture-scanner`), and mounts at `auth/kubernetes` a JWT auth method that validates the agents' projected tokens (audience `openbao`) offline with the cluster's service-account issuer keys, one role per ServiceAccount (`bound_subject system:serviceaccount:fair-platform:<sa>`), so OpenBao needs no TokenReview right. An existing Kubernetes auth method there is kept and given the same roles. After the cluster rotates its service-account signing keys, run `fairctl install -resume` again (or update `auth/kubernetes/config`). Put OpenBao's CA certificate in the ConfigMap `openbao-ca` (`ca.crt`), then apply `kubectl apply -k deploy/k8s/keys/openbao` and `sidecars.yaml`.
    - **Kubernetes Secrets** (air-gapped, or self-hosted without OpenBao):
 
      ```sh

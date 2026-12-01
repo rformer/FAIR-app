@@ -82,8 +82,9 @@ func decisions(t *testing.T, doc string) *installer.Decisions {
 	}
 	for name, content := range map[string]string{ // #nosec G101 -- test fixtures, not credentials
 		"secrets/s3-access-key": "brought-access-key-id\n", "secrets/s3-secret-key": "brought-secret-value-for-test\n",
-		"certs/postgres-ca.pem": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
-		"secrets/nats.creds":    "brought nats credentials\n",
+		"certs/postgres-ca.pem":      "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+		"secrets/nats.creds":         "brought nats credentials\n",
+		"secrets/oidc-client-secret": "brought-oidc-client-secret\n",
 	} {
 		p := filepath.Join(dir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
@@ -358,9 +359,15 @@ func TestOpenBaoKeyStore(t *testing.T) {
 			t.Errorf("staging %s left behind", p)
 		}
 	}
-	st, _, _ := m.GetSecret(context.Background(), NSPlatform, "audit-store")
-	if string(st.Data["access-key"]) != "brought-access-key-id\n" {
-		t.Error("the brought store's key was not copied")
+	// The platform credentials are OpenBao's too (design §3.6): the brought
+	// store's keys copied there, no Secret.
+	if kv[PlatformPath("audit-store")]["access-key"] != "brought-access-key-id\n" {
+		t.Error("the brought store's key was not copied to OpenBao")
+	}
+	for _, s := range PlatformSecrets() {
+		if _, ok, _ := m.GetSecret(context.Background(), NSPlatform, s); ok {
+			t.Errorf("%s is a Secret with an OpenBao key store", s)
+		}
 	}
 	if _, ok, _ := m.GetSecret(context.Background(), NSData, "fair-db-superuser"); ok {
 		t.Error("a superuser Secret for a brought PostgreSQL")
@@ -564,10 +571,13 @@ func mustURL(t *testing.T, s string) *url.URL {
 	return u
 }
 
-// TestOpenBaoLive loads the service keys into a live OpenBao through the
-// installer's client (scripts/openbao-e2e.sh runs it with
-// FAIR_TEST_OPENBAO_ADDR and FAIR_TEST_OPENBAO_TOKEN_FILE; a dev server's
-// plain HTTP is accepted here only).
+// TestOpenBaoLive loads the service keys and the platform credentials
+// into a live OpenBao through the installer's client, as fairctl's
+// credentials step does with the OpenBao key store (the Secrets of the
+// bundled dependencies below the key store go to a memory store here).
+// scripts/openbao-e2e.sh runs it with FAIR_TEST_OPENBAO_ADDR and
+// FAIR_TEST_OPENBAO_TOKEN_FILE; a dev server's plain HTTP is accepted here
+// only.
 func TestOpenBaoLive(t *testing.T) {
 	addr, tokFile := os.Getenv("FAIR_TEST_OPENBAO_ADDR"), os.Getenv("FAIR_TEST_OPENBAO_TOKEN_FILE")
 	if addr == "" || tokFile == "" {
@@ -578,41 +588,63 @@ func TestOpenBaoLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := newOpenBao(mustURL(t, addr), strings.TrimSpace(string(tok)), http.DefaultTransport)
-	d := &installer.Decisions{Mode: "self-hosted", KeyStore: installer.KeyStore{Kind: "openbao"}}
+	// Every dependency bundled (the script's container has no repository
+	// to read the documented example from).
+	d := &installer.Decisions{Mode: "self-hosted", KeyStore: installer.KeyStore{Kind: "openbao"}, Scanner: installer.Scanner{Access: "grant"},
+		IDP:   installer.IDP{Kind: "keycloak"},
+		Hosts: installer.Hosts{Keycloak: "id.example.com"},
+		Dependencies: installer.Dependencies{Postgres: installer.Postgres{Bundled: true}, NATS: installer.NATS{Bundled: true},
+			ObjectStore: installer.ObjectStore{Bundled: true, AuditBucket: "fair-audit", ReportBucket: "fair-reports", WORMBucket: "fair-audit-worm"},
+			Keycloak:    installer.Bundled{Bundled: true}, Collector: installer.Collector{Bundled: true}}}
 	plan, err := Plan(d)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var keysOnly []Group
-	for _, g := range plan {
-		if g.Name == "service-keys" {
-			keysOnly = append(keysOnly, g)
-		}
-	}
-	sum, err := Deliver(context.Background(), Stores{KV: o}, d, keysOnly, time.Now())
+	s := Stores{Secrets: NewMemoryStore(), KV: o}
+	sum, err := Deliver(context.Background(), s, d, plan, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sum.Groups) != 1 || sum.Groups[0].State != StateCreated || len(sum.Groups[0].Entries) != len(keys.Mounts) {
-		t.Fatalf("summary %+v", sum)
+	entries := 0
+	for _, g := range sum.Groups {
+		if g.State != StateCreated {
+			t.Fatalf("%s: %s", g.Name, g.State)
+		}
+		for _, e := range g.Entries {
+			if e.Location.Store == StoreOpenBao {
+				entries++
+			}
+		}
+	}
+	if want := len(keys.Mounts) + 3 + len(PlatformSecrets()); entries != want { // the backup keys too
+		t.Fatalf("%d OpenBao entries, want %d", entries, want)
 	}
 	// A second run creates nothing.
-	if sum, err = Deliver(context.Background(), Stores{KV: o}, d, keysOnly, time.Now()); err != nil || sum.Groups[0].State != StateExisting {
-		t.Fatalf("second run: %v %+v", err, sum)
+	if sum, err = Deliver(context.Background(), s, d, plan, time.Now()); err != nil {
+		t.Fatal(err)
 	}
-	if _, ok, _ := o.GetKV(context.Background(), "fair/installer/staging/service-keys"); ok {
-		t.Fatal("staging left behind")
+	for _, g := range sum.Groups {
+		if g.State != StateExisting {
+			t.Fatalf("second run: %s %s", g.Name, g.State)
+		}
+	}
+	for _, g := range plan {
+		if _, ok, _ := o.GetKV(context.Background(), "fair/installer/staging/"+g.Name); ok {
+			t.Fatalf("staging of %s left behind", g.Name)
+		}
 	}
 	// For the script's comparison with what the agents render: the entries
-	// read back through the client, as files (a throwaway directory).
+	// read back through the client, as files (a throwaway directory): the
+	// key directories as <service>/<dir>/, the platform credentials as
+	// platform/<name>/.
 	if out := os.Getenv("FAIR_TEST_OPENBAO_KEYS_OUT"); out != "" {
-		for _, mnt := range keys.Mounts {
-			d, ok, err := o.GetKV(context.Background(), "fair/"+mnt.Service+"/"+mnt.Dir)
+		write := func(path, dir string) {
+			d, ok, err := o.GetKV(context.Background(), path)
 			if err != nil || !ok {
-				t.Fatalf("read back fair/%s/%s: %v", mnt.Service, mnt.Dir, err)
+				t.Fatalf("read back %s: %v", path, err)
 			}
 			for f, v := range d {
-				p := filepath.Join(out, mnt.Service, mnt.Dir, f)
+				p := filepath.Join(out, filepath.FromSlash(dir), f)
 				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil { // #nosec G703 -- the script's throwaway directory
 					t.Fatal(err)
 				}
@@ -621,6 +653,12 @@ func TestOpenBaoLive(t *testing.T) {
 				}
 			}
 		}
+		for _, mnt := range keys.Mounts {
+			write("fair/"+mnt.Service+"/"+mnt.Dir, mnt.Service+"/"+mnt.Dir)
+		}
+		for _, p := range PlatformSecrets() {
+			write(PlatformPath(p), "platform/"+p)
+		}
 	}
-	t.Logf("delivered %d entries", len(sum.Groups[0].Entries))
+	t.Logf("delivered %d OpenBao entries", entries)
 }

@@ -317,7 +317,16 @@ func TestDeployManifests(t *testing.T) {
 			}
 			// The template reads exactly the service's entries and writes
 			// each only into its own directory, guarded, private.
-			tmpl := read(t, "openbao", svc+".ctmpl")
+			// (The platform credentials, fair/platform/<name> into
+			// /render/<volume>, are internal/credentials' to check:
+			// TestAgentsMatchManifests.)
+			var keyLines []string
+			for _, l := range strings.Split(read(t, "openbao", svc+".ctmpl"), "\n") {
+				if !strings.Contains(l, "secret/data/fair/platform/") {
+					keyLines = append(keyLines, l)
+				}
+			}
+			tmpl := strings.Join(keyLines, "\n")
 			reads := regexp.MustCompile(`secret "secret/data/fair/([a-z-]+)/([a-z-]+)"`).FindAllStringSubmatch(tmpl, -1)
 			writes := regexp.MustCompile(`printf "/keys/([a-z-]+)/%s"`).FindAllStringSubmatch(tmpl, -1)
 			var got []string
@@ -333,6 +342,14 @@ func TestDeployManifests(t *testing.T) {
 			// The policy grants read on exactly those entries.
 			pol := read(t, "openbao", "policy-"+svc+".hcl")
 			paths := regexp.MustCompile(`path "secret/data/fair/([a-z-]+)/([a-z-]+)"`).FindAllStringSubmatch(pol, -1)
+			platform := 0
+			paths = slices.DeleteFunc(paths, func(p []string) bool {
+				if p[1] == "platform" {
+					platform++
+					return true
+				}
+				return false
+			})
 			var pd []string
 			for _, p := range paths {
 				if p[1] != svc {
@@ -340,7 +357,7 @@ func TestDeployManifests(t *testing.T) {
 				}
 				pd = append(pd, p[2])
 			}
-			if !slices.Equal(pd, serviceDirs(svc)) || strings.Count(pol, `capabilities = ["read"]`) != len(pd) {
+			if !slices.Equal(pd, serviceDirs(svc)) || strings.Count(pol, `capabilities = ["read"]`) != len(pd)+platform {
 				t.Errorf("policy-%s: %v, want read on %v", svc, pd, serviceDirs(svc))
 			}
 			for _, f := range []string{svc + ".hcl", svc + ".ctmpl"} {

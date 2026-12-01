@@ -148,8 +148,32 @@ func TestDecisionsStrict(t *testing.T) {
 	if _, err := ParseDecisions([]byte(strings.Replace(doc, "mode: self-hosted", "mode: saas", 1))); err == nil || !strings.Contains(err.Error(), "SaaS allows no override") {
 		t.Errorf("SaaS override: %v", err)
 	}
+	// F-014 T-18b: air-gapped needs the internal networks, private ranges
+	// only, and no other mode takes them; ChartValues passes them on.
+	nets := func(mode, cidrs string) string {
+		r := strings.NewReplacer("mode: self-hosted", "mode: "+mode, "  api_server_cidr: 10.0.0.0/24\n", "  api_server_cidr: 10.0.0.0/24\n"+cidrs)
+		return r.Replace(base)
+	}
+	for name, tc := range map[string]struct{ doc, want string }{
+		"air-gapped without networks":   {nets("air-gapped", ""), "hosts.internal_cidrs"},
+		"networks outside air-gapped":   {nets("self-hosted", "  internal_cidrs: [10.0.0.0/8]\n"), "only in mode air-gapped"},
+		"public network":                {nets("air-gapped", "  internal_cidrs: [10.0.0.0/8, 8.8.8.0/24]\n"), "hosts.internal_cidrs[1]"},
+		"wider than the private ranges": {nets("air-gapped", "  internal_cidrs: [172.0.0.0/8]\n"), "hosts.internal_cidrs[0]"},
+		"repeated":                      {nets("air-gapped", "  internal_cidrs: [10.0.0.0/8, 10.0.0.0/8]\n"), "hosts.internal_cidrs[1]"},
+	} {
+		if _, err := ParseDecisions([]byte(tc.doc)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	ag, err := ParseDecisions([]byte(nets("air-gapped", "  internal_cidrs: [10.0.0.0/8, 172.20.0.0/16, 192.168.0.0/16]\n")))
+	if err != nil {
+		t.Fatalf("air-gapped with networks: %v", err)
+	}
+	if got := ChartValues(ag)["network"].(map[string]any)["internalCIDRs"].([]any); len(got) != 3 || got[1] != "172.20.0.0/16" {
+		t.Errorf("chart values: %v", got)
+	}
 	// Several problems at once, sorted by field.
-	_, err := ParseDecisions([]byte(strings.NewReplacer("mode: self-hosted", "mode: x", "currency: USD", "currency: x").Replace(base)))
+	_, err = ParseDecisions([]byte(strings.NewReplacer("mode: self-hosted", "mode: x", "currency: USD", "currency: x").Replace(base)))
 	var de *DecisionsError
 	if !errors.As(err, &de) || len(de.Problems) != 2 || de.Problems[0].Field != "currency" || de.Problems[1].Field != "mode" {
 		t.Fatalf("%v", err)

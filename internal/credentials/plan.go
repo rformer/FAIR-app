@@ -18,16 +18,18 @@
 //     OpenBao entries fair/<service>/<dir> (openbao);
 //   - the backup, backup-signing and key-escrow keys (§3.11, D-OQ9) to the
 //     mode's key store as well;
-//   - the Secrets the reference manifests mount (role passwords, TLS, store
-//     credentials, NATS credentials, the export signing key) as Secrets in
-//     fair-platform, whatever the key store: the manifests read them only
-//     from Secrets;
+//   - the platform credentials the reference manifests mount (role
+//     passwords, TLS, store credentials, NATS credentials, the export
+//     signing key, CA certificates): Secrets in fair-platform, or with the
+//     OpenBao key store KV entries fair/platform/<name> its agents render
+//     into the same files (Agents; design §3.6, decided 2026-11-28);
 //   - the bundled dependencies' credentials and server keys as Secrets in
 //     their own namespaces (design §3.6: they run before, or are, the key
 //     store).
 package credentials
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -86,7 +88,16 @@ type generator struct {
 	now time.Time
 	ca  *CA
 	d   *installer.Decisions
+	// idpSecret is the first IdP's client secret as delivered into iam's
+	// secrets directory (the bundled Keycloak's client takes the same).
+	idpSecret []byte
 }
+
+// IDPClientSecret is the file of iam's secrets directory holding the
+// first OIDC IdP's client secret (installrun.IDPClientSecretPath): copied
+// from the decisions' idp.client_secret_file, or generated for the bundled
+// Keycloak, whose client Secret holds the same value (F-014 T-18b).
+const IDPClientSecret = "idp-client-secret" // #nosec G101 -- a file name, not a credential
 
 // RolePasswordSecrets are the Secrets holding each role's password (key
 // "password"), as the reference manifests mount them; the first is where
@@ -141,6 +152,18 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 		}
 		return secretAt(NSPlatform, "fair-"+service+"-"+dir)
 	}
+	// platform is where a credential the reference manifests mount in
+	// fair-platform goes: with OpenBao, the platform credentials its agents
+	// render (Agents) are KV entries (design §3.6, decided 2026-11-28);
+	// otherwise, and for the bundled dependencies below the key store, a
+	// Secret.
+	rendered := PlatformSecrets()
+	platform := func(ns, name string) Location {
+		if openbao && ns == NSPlatform && slices.Contains(rendered, name) {
+			return Location{Store: StoreOpenBao, Path: PlatformPath(name)}
+		}
+		return secretAt(ns, name)
+	}
 	var gs []Group
 	add := func(g Group) { gs = append(gs, g) }
 
@@ -168,15 +191,35 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 				if len(out[i].Data) == 0 {
 					return nil, fmt.Errorf("credentials: keys.Generate wrote nothing for %s", prefix)
 				}
+				if m.Service == keys.IAM && m.Dir == keys.SecretsDir {
+					switch {
+					case g.d.IDP.Kind == "oidc" && g.d.IDP.ClientSecretFile != "":
+						s, err := readFile(g.d, g.d.IDP.ClientSecretFile)
+						if err != nil {
+							return nil, err
+						}
+						out[i].Data[IDPClientSecret] = bytes.TrimSpace(s)
+					case g.d.IDP.Kind == "keycloak":
+						out[i].Data[IDPClientSecret] = password()
+					}
+				}
 			}
 			return out, nil
+		},
+		after: func(g *generator, es []Entry) error {
+			for i, m := range keys.Mounts {
+				if m.Service == keys.IAM && m.Dir == keys.SecretsDir && i < len(es) {
+					g.idpSecret = es[i].Data[IDPClientSecret]
+				}
+			}
+			return nil
 		}})
 
 	// 2. The role passwords.
 	for _, r := range dbbootstrap.LoginRoles {
 		var locs []Location
 		for _, name := range RolePasswordSecrets[r.Role] {
-			locs = append(locs, secretAt(NSPlatform, name))
+			locs = append(locs, platform(NSPlatform, name))
 		}
 		add(Group{Name: "role-" + strings.ReplaceAll(r.Role, "_", "-"), What: "the " + r.Role + " database role's password",
 			Algorithm: "32 random bytes, base64url; sent to PostgreSQL only as a SCRAM-SHA-256 verifier", Entries: locs, Generated: true,
@@ -191,7 +234,7 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 	}
 
 	// 3. The posture export signing key (posture export-key).
-	exportLoc := secretAt(NSPlatform, "posture-export-key")
+	exportLoc := platform(NSPlatform, "posture-export-key")
 	add(Group{Name: "posture-export-key", What: "the posture service's OSCAL export signing key (FAIR_EXPORT_SIGNING_KEY_FILE)",
 		Algorithm: "ECDSA P-256", Entries: []Location{exportLoc}, Generated: true,
 		gen: func(*generator) ([]Entry, error) {
@@ -273,7 +316,7 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 				return map[string]string{"ca_sha256": ca.Fingerprint(), "ca_not_after": ca.Cert.NotAfter.UTC().Format(time.RFC3339)}, nil
 			}})
 		leaf := func(ns, name string, spec LeafSpec) {
-			loc := secretAt(ns, name)
+			loc := platform(ns, name)
 			add(Group{Name: "tls-" + ns + "-" + name, What: "TLS for " + strings.Join(append(slices.Clone(spec.DNSNames), spec.URIs...), ", "),
 				Algorithm: "ECDSA P-256, issued by the installation CA, 397 days", Entries: []Location{loc}, Generated: true,
 				gen: func(g *generator) ([]Entry, error) {
@@ -288,7 +331,7 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 				}})
 		}
 		caOnly := func(ns, name, what string) {
-			loc := secretAt(ns, name)
+			loc := platform(ns, name)
 			add(Group{Name: "ca-" + ns + "-" + name, What: "the installation CA's certificate for " + what, Algorithm: "certificate only (no key)",
 				Entries: []Location{loc}, Generated: true,
 				gen: func(g *generator) ([]Entry, error) {
@@ -380,7 +423,7 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 				return []Entry{{Location: root, Type: typeOpaque, Data: data("access-key-id", accessKeyID(), "secret-access-key", secretAccessKey())}}, nil
 			}})
 		for _, b := range buckets {
-			loc := secretAt(NSPlatform, b.secret)
+			loc := platform(NSPlatform, b.secret)
 			add(Group{Name: "object-store-" + b.secret, What: "the bundled object store's account for bucket " + b.bucket + " (owns only that bucket)",
 				Algorithm: "20-character access key id, 30 random bytes secret key", Entries: []Location{loc}, Generated: true,
 				gen: func(*generator) ([]Entry, error) {
@@ -391,7 +434,7 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 	} else {
 		var locs []Location
 		for _, b := range buckets {
-			locs = append(locs, secretAt(NSPlatform, b.secret))
+			locs = append(locs, platform(NSPlatform, b.secret))
 		}
 		add(Group{Name: "object-store-brought", What: "the brought object store's credentials (copied from the decisions' files)", Algorithm: "copied",
 			Entries: locs,
@@ -412,7 +455,7 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 			}})
 	}
 	if !dep.Postgres.Bundled {
-		loc := secretAt(NSPlatform, "db-ca")
+		loc := platform(NSPlatform, "db-ca")
 		add(Group{Name: "db-ca-brought", What: "the brought PostgreSQL's CA certificate (PGSSLROOTCERT)", Algorithm: "copied", Entries: []Location{loc},
 			gen: func(g *generator) ([]Entry, error) {
 				b, err := readFile(g.d, dep.Postgres.CAFile)
@@ -427,7 +470,7 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 	// brought server's credentials copied for each client.
 	var natsLocs []Location
 	for _, u := range NATSUsers {
-		natsLocs = append(natsLocs, secretAt(NSPlatform, u.Secret))
+		natsLocs = append(natsLocs, platform(NSPlatform, u.Secret))
 	}
 	if dep.NATS.Bundled {
 		auth, signing := secretAt(NSPlatform, "nats-auth"), secretAt(NSPlatform, "fair-nats-signing")
@@ -474,8 +517,14 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 			}})
 		add(Group{Name: "keycloak-client", What: "the bundled Keycloak's client secret for the platform", Algorithm: "32 random bytes, base64url",
 			Entries: []Location{client}, Generated: true,
-			gen: func(*generator) ([]Entry, error) {
-				return []Entry{{Location: client, Type: typeOpaque, Data: data("client-secret", password())}}, nil
+			gen: func(g *generator) ([]Entry, error) {
+				if g.d.IDP.Kind != "keycloak" {
+					return []Entry{{Location: client, Type: typeOpaque, Data: data("client-secret", password())}}, nil
+				}
+				if len(g.idpSecret) == 0 {
+					return nil, errors.New("credentials: iam's copy of the Keycloak client secret is missing")
+				}
+				return []Entry{{Location: client, Type: typeOpaque, Data: data("client-secret", g.idpSecret)}}, nil
 			}})
 		dbData, dbIdentity := secretAt(NSData, "keycloak-db"), secretAt(NSIdentity, "keycloak-db")
 		add(Group{Name: "keycloak-db", What: "the bundled Keycloak's database role's password", Algorithm: "32 random bytes, base64url",
@@ -541,11 +590,14 @@ func readFile(d *installer.Decisions, p string) ([]byte, error) {
 
 // RolePasswords reads each login role's password from the store, for the
 // database step (dbbootstrap.Run): from the first Secret of
-// RolePasswordSecrets.
+// RolePasswordSecrets, or its OpenBao entry when s has a KV store.
 func RolePasswords(ctx context.Context, s Stores) (map[string]string, error) {
 	out := map[string]string{}
 	for _, r := range dbbootstrap.LoginRoles {
 		l := secretAt(NSPlatform, RolePasswordSecrets[r.Role][0])
+		if s.KV != nil && slices.Contains(PlatformSecrets(), l.Name) {
+			l = Location{Store: StoreOpenBao, Path: PlatformPath(l.Name)}
+		}
 		d, ok, err := s.get(ctx, l)
 		if err != nil {
 			return nil, fmt.Errorf("credentials: %s: %w", l, err)

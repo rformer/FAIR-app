@@ -65,6 +65,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
+        fsGroup: 65532 # Secret files are 0440: group-readable, never world-readable
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: otelcol
@@ -103,14 +104,14 @@ spec:
         - name: config
           configMap: { name: otelcol-saas }
         - name: tls
-          secret: { secretName: otelcol-tls } # cert-manager (deploy/k8s/keys/saas/certificates.yaml)
+          secret: { secretName: otelcol-tls, defaultMode: 0440 } # cert-manager (deploy/k8s/keys/saas/certificates.yaml)
         - name: ops
-          secret: { secretName: otelcol-ops } # the ops endpoints' CA and this instance's client certificate
+          secret: { secretName: otelcol-ops, defaultMode: 0440 } # the ops endpoints' CA and this instance's client certificate
         # Public halves only: the private keys of these entries are not mounted.
         - name: engine-gate
-          secret: { secretName: fair-engine-gate-tls, items: [{ key: tls.crt, path: gate.crt }] }
+          secret: { secretName: fair-engine-gate-tls, defaultMode: 0440, items: [{ key: tls.crt, path: gate.crt }] }
         - name: engine-client
-          secret: { secretName: fair-risk-engine-client, items: [{ key: tls.crt, path: client.crt }] }
+          secret: { secretName: fair-risk-engine-client, defaultMode: 0440, items: [{ key: tls.crt, path: client.crt }] }
 ---
 apiVersion: v1
 kind: Service
@@ -225,7 +226,7 @@ spec:
         - name: config
           configMap: { name: otelcol-agent }
         - name: ca
-          secret: { secretName: otelcol-agent-ca, items: [{ key: ca.crt, path: ca.crt }] }
+          secret: { secretName: otelcol-agent-ca, defaultMode: 0440, items: [{ key: ca.crt, path: ca.crt }] }
         - name: pods
           hostPath: { path: /var/log/pods, type: Directory }
         - name: offsets

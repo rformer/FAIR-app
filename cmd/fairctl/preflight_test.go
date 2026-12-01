@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/rformer/fair-app/internal/chartgate"
 	"github.com/rformer/fair-app/internal/fleet"
+	"github.com/rformer/fair-app/internal/preflight"
 	"github.com/rformer/fair-app/internal/releasemanifest"
 	"github.com/rformer/fair-app/internal/releaseverify"
 	rt "github.com/rformer/fair-app/internal/releaseverify/releasetest"
@@ -221,6 +223,15 @@ func preflightSchema(t *testing.T) *jsonschema.Schema {
 // ones, not assessed before install (T-15).
 func openBaoDecisions(t *testing.T, more ...string) string {
 	t.Helper()
+	quota := []string{"audit_storage_quota: 500Gi", "audit_storage_quota: 20Gi"}
+	return keyStoreDecisions(t, len(more) == 0, append(quota, more...)...)
+}
+
+// keyStoreDecisions are the example decisions with the brought OpenBao at
+// a test server, the PostgreSQL and object store bundled or not, and the
+// replacements more.
+func keyStoreDecisions(t *testing.T, bundled bool, more ...string) string {
+	t.Helper()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sys/health":
@@ -233,9 +244,8 @@ func openBaoDecisions(t *testing.T, more ...string) string {
 	t.Cleanup(srv.Close)
 	// Without the private registry: the chart would re-root the images,
 	// which image_digests reports as not the release's (a T-13 open item).
-	repl := []string{"https://openbao.example.com:8200", srv.URL, "registry: registry.example.com/fair\n", "",
-		"audit_storage_quota: 500Gi", "audit_storage_quota: 20Gi"}
-	if len(more) == 0 {
+	repl := []string{"https://openbao.example.com:8200", srv.URL, "registry: registry.example.com/fair\n", ""}
+	if bundled {
 		repl = append(repl, broughtPostgres, "  postgres:\n    bundled: true\n",
 			broughtStore, "  object_store:\n    bundled: true\n    audit_bucket: fair-audit\n    report_bucket: fair-reports\n")
 	}
@@ -254,6 +264,108 @@ func openBaoDecisions(t *testing.T, more ...string) string {
 		}
 	}
 	return p
+}
+
+// F-014 T-18b (AC-11, AC-17; design §3.7): with the bundled PostgreSQL and
+// the chart's default audit quota (200GiB, the decisions name none), the
+// chart sizes the database's volume so capacity passes; in mode
+// air-gapped the chart narrows notify's and integrate's egress to the
+// decisions' internal networks, so no_egress passes without an override.
+func TestPreflightBundledDatabaseAndAirGapped(t *testing.T) {
+	pkg, key := chartPackage(t)
+	c := newCluster(t)
+	run := func(t *testing.T, decisions string) result {
+		t.Helper()
+		r := fairctl(t, nil, "preflight", "-kubeconfig", c.kubeconfig, "-decisions", decisions, "-package", pkg, "-key", key)
+		noEscapes(t, r)
+		return r
+	}
+	t.Run("default audit quota", func(t *testing.T) {
+		r := run(t, keyStoreDecisions(t, true, "  audit_storage_quota: 500Gi\n", ""))
+		if r.code != exitOK || !strings.Contains(r.stdout, "ok: capacity") || strings.Contains(r.stdout, "FAIL") {
+			t.Fatalf("exit %d\n%s%s", r.code, r.stdout, r.stderr)
+		}
+		// The volume is the quota plus the sizing guide's headroom.
+		if fleet.DatabaseHeadroomGiB<<30 != int(preflight.Sizing.DatabaseBeyondAudit) {
+			t.Fatalf("the chart's headroom %d GiB is not the sizing guide's %v bytes", fleet.DatabaseHeadroomGiB, preflight.Sizing.DatabaseBeyondAudit)
+		}
+		for quota, want := range map[string]string{"200GiB": "220Gi", "2TiB": "2068Gi", "10GiB": "30Gi"} {
+			for _, o := range renderPackageChart(t, pkg, map[string]any{"postgres": map[string]any{"bundled": true}, "audit": map[string]any{"storageQuota": quota}}) {
+				if o["kind"] == "Cluster" {
+					if got := dig(o, "spec", "storage", "size"); got != want {
+						t.Errorf("quota %s: the database volume is %v, want %s", quota, got, want)
+					}
+				}
+			}
+		}
+	})
+	t.Run("air-gapped", func(t *testing.T) {
+		ag := []string{"mode: self-hosted", "mode: air-gapped",
+			"  api_server_cidr: 10.0.0.0/24\n", "  api_server_cidr: 10.0.0.0/24\n  internal_cidrs: [10.0.0.0/8, 192.168.0.0/16]\n"}
+		r := run(t, keyStoreDecisions(t, true, ag...))
+		if r.code != exitOK || !strings.Contains(r.stdout, "ok: no_egress") || strings.Contains(r.stdout, "FAIL") {
+			t.Fatalf("exit %d\n%s%s", r.code, r.stdout, r.stderr)
+		}
+		// The same render without the narrowing (as before T-18b) is
+		// refused: notify's and integrate's rule to every address.
+		objs := renderPackageChart(t, pkg, map[string]any{"mode": "self-hosted"})
+		var open []string
+		for _, o := range objs {
+			if o["kind"] == "NetworkPolicy" && strings.Contains(fmt.Sprint(o["spec"]), "0.0.0.0/0") {
+				open = append(open, fmt.Sprint(dig(o, "metadata", "name")))
+			}
+		}
+		slices.Sort(open)
+		if !slices.Equal(open, []string{"integrate-egress", "notify-egress"}) {
+			t.Errorf("outside air-gapped, the open egress rules are %v", open)
+		}
+		for _, o := range renderPackageChart(t, pkg, map[string]any{"mode": "air-gapped", "network": map[string]any{"internalCIDRs": []any{"10.0.0.0/8"}}}) {
+			if o["kind"] == "NetworkPolicy" && strings.Contains(fmt.Sprint(o["spec"]), "0.0.0.0/0") {
+				t.Errorf("air-gapped: %v still allows every address", dig(o, "metadata", "name"))
+			}
+		}
+	})
+}
+
+// renderPackageChart renders the package's chart with the chart gate's
+// base values and vals over them.
+func renderPackageChart(t *testing.T, pkg string, vals map[string]any) []map[string]any {
+	t.Helper()
+	tgz, err := filepath.Glob(filepath.Join(pkg, "chart", "*.tgz"))
+	if err != nil || len(tgz) != 1 {
+		t.Fatalf("chart: %v %v", tgz, err)
+	}
+	v := map[string]any{}
+	for p, x := range chartgate.BaseValues {
+		setValue(v, p, x)
+	}
+	maps.Copy(v, vals)
+	objs, err := preflight.RenderChart(tgz[0], v, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return objs
+}
+
+func setValue(m map[string]any, path string, v any) {
+	parts := strings.Split(path, ".")
+	for _, p := range parts[:len(parts)-1] {
+		sub, ok := m[p].(map[string]any)
+		if !ok {
+			sub = map[string]any{}
+			m[p] = sub
+		}
+		m = sub
+	}
+	m[parts[len(parts)-1]] = v
+}
+
+func dig(v any, path ...string) any {
+	for _, p := range path {
+		m, _ := v.(map[string]any)
+		v = m[p]
+	}
+	return v
 }
 
 // The example decisions' brought PostgreSQL and object store.

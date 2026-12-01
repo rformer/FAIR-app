@@ -1,10 +1,17 @@
-# F-001 T-41 (design §10, self-hosted with OpenBao): the OpenBao Agent as a
-# native sidecar (Kubernetes 1.29+). It authenticates with a projected token
-# for OpenBao's audience (the service itself has none), renders the keys into
-# an in-memory /keys shared read-only with the service, and refreshes them;
-# the service starts once the first render is done (startupProbe). A pod
-# restart drops keys removed from OpenBao. The service's environment is the
-# same as with secret-mounts.yaml. Strategic-merge patches, as there.
+# Generated from internal/credentials.Agents (F-001 T-41; F-014 T-18b, design
+# §3.6; TestOpenBaoAgentFiles): the OpenBao Agent as a native sidecar
+# (Kubernetes 1.29+) of every platform pod that mounts keys or platform
+# credentials. It authenticates with a projected token for OpenBao's
+# audience (the containers themselves have none), renders the service's keys
+# into an in-memory /keys shared read-only with the service, and the
+# platform credentials into the volumes the reference manifest mounts as
+# Secrets, which these patches turn into in-memory emptyDirs (secret: null),
+# so the containers read the same files at the same paths; it refreshes
+# them every minute. The containers start once the first render is done
+# (startupProbe). A pod restart drops entries removed from OpenBao. The
+# service's environment is the same as with secret-mounts.yaml.
+# Strategic-merge patches, as there. Each pod's egress to OpenBao is its
+# own policy (*-egress-openbao); the migration Job's is a hook like the Job.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -37,6 +44,9 @@ spec:
             limits: { memory: 64Mi }
           volumeMounts:
             - { name: keys, mountPath: /keys }
+            - { name: tls, mountPath: /render/tls }
+            - { name: db, mountPath: /render/db }
+            - { name: db-ca, mountPath: /render/db-ca }
             - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
             - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
             - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
@@ -45,14 +55,23 @@ spec:
           env:
             - { name: FAIR_JWT_KEYS_DIR, value: /keys/jwt }
             - { name: FAIR_LOGIN_TICKET_KEYS_DIR, value: /keys/login-ticket }
-            - { name: FAIR_SESSION_PEPPER_FILE, value: /keys/secrets/session-pepper }
-            - { name: FAIR_TOKEN_PEPPER_FILE, value: /keys/secrets/token-pepper }
             - { name: FAIR_DB_CONTEXT_KEY_FILE, value: /keys/secrets/db-context.key }
             - { name: FAIR_DB_CONTEXT_KEY_ID_FILE, value: /keys/secrets/db-context.id }
+            - { name: FAIR_SESSION_PEPPER_FILE, value: /keys/secrets/session-pepper }
+            - { name: FAIR_TOKEN_PEPPER_FILE, value: /keys/secrets/token-pepper }
           volumeMounts:
             - { name: keys, mountPath: /keys, readOnly: true }
       volumes:
         - name: keys
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: tls # fair/platform/gateway-tls, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: db # fair/platform/gateway-db-app, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: db-ca # fair/platform/db-ca, rendered from OpenBao
+          secret: null
           emptyDir: { medium: Memory, sizeLimit: 1Mi }
         - name: openbao-agent
           configMap: { name: fair-openbao-agent }
@@ -95,6 +114,7 @@ spec:
             limits: { memory: 64Mi }
           volumeMounts:
             - { name: keys, mountPath: /keys }
+            - { name: tls, mountPath: /render/tls }
             - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
             - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
             - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
@@ -108,6 +128,123 @@ spec:
             - { name: keys, mountPath: /keys, readOnly: true }
       volumes:
         - name: keys
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: tls # fair/platform/iam-tls, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: openbao-agent
+          configMap: { name: fair-openbao-agent }
+        - name: openbao-ca
+          configMap: { name: openbao-ca }
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken: { audience: openbao, expirationSeconds: 600, path: token }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: iam-worker
+  namespace: fair-platform
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 65532
+      initContainers:
+        - name: openbao-agent
+          image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
+          restartPolicy: Always
+          command: ["bao", "agent", "-config=/etc/openbao/iam-worker.hcl"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
+          startupProbe:
+            exec: { command: ["test", "-s", "/keys/.rendered"] }
+            periodSeconds: 2
+            failureThreshold: 60
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: db, mountPath: /render/db }
+            - { name: nats, mountPath: /render/nats }
+            - { name: db-ca, mountPath: /render/db-ca }
+            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
+            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+      volumes:
+        - name: keys
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: db # fair/platform/iam-db-app, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: nats # fair/platform/iam-worker-nats, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: db-ca # fair/platform/db-ca, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: openbao-agent
+          configMap: { name: fair-openbao-agent }
+        - name: openbao-ca
+          configMap: { name: openbao-ca }
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken: { audience: openbao, expirationSeconds: 600, path: token }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: iam-migrate
+  namespace: fair-platform
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 65532
+      initContainers:
+        - name: openbao-agent
+          image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
+          restartPolicy: Always
+          command: ["bao", "agent", "-config=/etc/openbao/iam-migrate.hcl"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
+          startupProbe:
+            exec: { command: ["test", "-s", "/keys/.rendered"] }
+            periodSeconds: 2
+            failureThreshold: 60
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: migrator, mountPath: /render/migrator }
+            - { name: db-ca, mountPath: /render/db-ca }
+            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
+            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+      volumes:
+        - name: keys
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: migrator # fair/platform/iam-db-migrator, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: db-ca # fair/platform/db-ca, rendered from OpenBao
+          secret: null
           emptyDir: { medium: Memory, sizeLimit: 1Mi }
         - name: openbao-agent
           configMap: { name: fair-openbao-agent }
@@ -150,6 +287,11 @@ spec:
             limits: { memory: 64Mi }
           volumeMounts:
             - { name: keys, mountPath: /keys }
+            - { name: tls, mountPath: /render/tls }
+            - { name: db, mountPath: /render/db }
+            - { name: db-ca, mountPath: /render/db-ca }
+            - { name: nats, mountPath: /render/nats }
+            - { name: export-key, mountPath: /render/export-key }
             - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
             - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
             - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
@@ -161,6 +303,72 @@ spec:
             - { name: keys, mountPath: /keys, readOnly: true }
       volumes:
         - name: keys
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: tls # fair/platform/posture-tls, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: db # fair/platform/posture-db-app, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: db-ca # fair/platform/db-ca, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: nats # fair/platform/posture-nats, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: export-key # fair/platform/posture-export-key, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: openbao-agent
+          configMap: { name: fair-openbao-agent }
+        - name: openbao-ca
+          configMap: { name: openbao-ca }
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken: { audience: openbao, expirationSeconds: 600, path: token }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: posture-scanner
+  namespace: fair-platform
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 65532
+      initContainers:
+        - name: openbao-agent
+          image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
+          restartPolicy: Always
+          command: ["bao", "agent", "-config=/etc/openbao/posture-scanner.hcl"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
+          startupProbe:
+            exec: { command: ["test", "-s", "/keys/.rendered"] }
+            periodSeconds: 2
+            failureThreshold: 60
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: tls, mountPath: /render/tls }
+            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
+            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+      volumes:
+        - name: keys
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: tls # fair/platform/posture-scanner-tls, rendered from OpenBao
+          secret: null
           emptyDir: { medium: Memory, sizeLimit: 1Mi }
         - name: openbao-agent
           configMap: { name: fair-openbao-agent }
@@ -203,6 +411,10 @@ spec:
             limits: { memory: 64Mi }
           volumeMounts:
             - { name: keys, mountPath: /keys }
+            - { name: store, mountPath: /render/store }
+            - { name: tls, mountPath: /render/tls }
+            - { name: db, mountPath: /render/db }
+            - { name: db-ca, mountPath: /render/db-ca }
             - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
             - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
             - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
@@ -215,6 +427,18 @@ spec:
             - { name: keys, mountPath: /keys, readOnly: true }
       volumes:
         - name: keys
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: store # fair/platform/audit-store, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: tls # fair/platform/audit-tls, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: db # fair/platform/audit-db-app, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: db-ca # fair/platform/db-ca, rendered from OpenBao
+          secret: null
           emptyDir: { medium: Memory, sizeLimit: 1Mi }
         - name: openbao-agent
           configMap: { name: fair-openbao-agent }
@@ -257,6 +481,10 @@ spec:
             limits: { memory: 64Mi }
           volumeMounts:
             - { name: keys, mountPath: /keys }
+            - { name: tls, mountPath: /render/tls }
+            - { name: db, mountPath: /render/db }
+            - { name: db-ca, mountPath: /render/db-ca }
+            - { name: report-store, mountPath: /render/report-store }
             - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
             - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
             - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
@@ -272,6 +500,18 @@ spec:
       volumes:
         - name: keys
           emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: tls # fair/platform/risk-tls, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: db # fair/platform/risk-db-app, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: db-ca # fair/platform/db-ca, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: report-store # fair/platform/report-store, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
         - name: openbao-agent
           configMap: { name: fair-openbao-agent }
         - name: openbao-ca
@@ -281,7 +521,142 @@ spec:
             sources:
               - serviceAccountToken: { audience: openbao, expirationSeconds: 600, path: token }
 ---
-# F-005 T-10: the agent renders engine-gate's keys; only the gate mounts them.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notify
+  namespace: fair-platform
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 65532
+      initContainers:
+        - name: openbao-agent
+          image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
+          restartPolicy: Always
+          command: ["bao", "agent", "-config=/etc/openbao/notify.hcl"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
+          startupProbe:
+            exec: { command: ["test", "-s", "/keys/.rendered"] }
+            periodSeconds: 2
+            failureThreshold: 60
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: tls, mountPath: /render/tls }
+            - { name: db, mountPath: /render/db }
+            - { name: db-ca, mountPath: /render/db-ca }
+            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
+            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+      containers:
+        - name: notify
+          env:
+            - { name: FAIR_JWT_KEYS_DIR, value: /keys/jwt }
+            - { name: FAIR_NOTIFY_SECRETS_DIR, value: /keys/webhook-secrets }
+          volumeMounts:
+            - { name: keys, mountPath: /keys, readOnly: true }
+      volumes:
+        - name: keys
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: tls # fair/platform/notify-tls, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: db # fair/platform/notify-db-app, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: db-ca # fair/platform/db-ca, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: openbao-agent
+          configMap: { name: fair-openbao-agent }
+        - name: openbao-ca
+          configMap: { name: openbao-ca }
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken: { audience: openbao, expirationSeconds: 600, path: token }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: integrate
+  namespace: fair-platform
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 65532
+      initContainers:
+        - name: openbao-agent
+          image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
+          restartPolicy: Always
+          command: ["bao", "agent", "-config=/etc/openbao/integrate.hcl"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
+          startupProbe:
+            exec: { command: ["test", "-s", "/keys/.rendered"] }
+            periodSeconds: 2
+            failureThreshold: 60
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: tls, mountPath: /render/tls }
+            - { name: db, mountPath: /render/db }
+            - { name: db-ca, mountPath: /render/db-ca }
+            - { name: gateway-ca, mountPath: /render/gateway-ca }
+            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
+            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+      containers:
+        - name: integrate
+          env:
+            - { name: FAIR_JWT_KEYS_DIR, value: /keys/jwt }
+            - { name: FAIR_INTEGRATE_SECRETS_DIR, value: /keys/secrets }
+          volumeMounts:
+            - { name: keys, mountPath: /keys, readOnly: true }
+      volumes:
+        - name: keys
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: tls # fair/platform/integrate-tls, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: db # fair/platform/integrate-db-app, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: db-ca # fair/platform/db-ca, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: gateway-ca # fair/platform/gateway-ca, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: openbao-agent
+          configMap: { name: fair-openbao-agent }
+        - name: openbao-ca
+          configMap: { name: openbao-ca }
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken: { audience: openbao, expirationSeconds: 600, path: token }
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -335,9 +710,168 @@ spec:
             sources:
               - serviceAccountToken: { audience: openbao, expirationSeconds: 600, path: token }
 ---
-# F-005 T-10: the engine pod has no egress (deploy/k8s/engine.yaml) but its
-# OpenBao Agent must reach OpenBao: DNS and OpenBao's port only. Only the
-# agent mounts the OpenBao token; the engine and the gate hold none.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateway-egress-openbao
+  namespace: fair-platform
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: gateway }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: openbao }
+      ports: [{ port: 8200, protocol: TCP }]
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iam-egress-openbao
+  namespace: fair-platform
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: iam }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: openbao }
+      ports: [{ port: 8200, protocol: TCP }]
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iam-worker-egress-openbao
+  namespace: fair-platform
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: iam-worker }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: openbao }
+      ports: [{ port: 8200, protocol: TCP }]
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+---
+# The chart creates this one as a hook, with the Job and its other egress
+# policy, before the release's objects exist.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iam-migrate-egress-openbao
+  namespace: fair-platform
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: iam-migrate }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: openbao }
+      ports: [{ port: 8200, protocol: TCP }]
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: posture-egress-openbao
+  namespace: fair-platform
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: posture }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: openbao }
+      ports: [{ port: 8200, protocol: TCP }]
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: posture-scanner-egress-openbao
+  namespace: fair-platform
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: posture-scanner }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: openbao }
+      ports: [{ port: 8200, protocol: TCP }]
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: audit-egress-openbao
+  namespace: fair-platform
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: audit }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: openbao }
+      ports: [{ port: 8200, protocol: TCP }]
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: risk-egress-openbao
+  namespace: fair-platform
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: risk }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: openbao }
+      ports: [{ port: 8200, protocol: TCP }]
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: notify-egress-openbao
+  namespace: fair-platform
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: notify }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: openbao }
+      ports: [{ port: 8200, protocol: TCP }]
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: integrate-egress-openbao
+  namespace: fair-platform
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: integrate }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: openbao }
+      ports: [{ port: 8200, protocol: TCP }]
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -353,114 +887,3 @@ spec:
             matchLabels: { kubernetes.io/metadata.name: openbao }
       ports: [{ port: 8200, protocol: TCP }]
     - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
----
-# F-009 T-03: the notify service.
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: notify
-  namespace: fair-platform
-spec:
-  template:
-    spec:
-      securityContext:
-        fsGroup: 65532
-      initContainers:
-        - name: openbao-agent
-          image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
-          restartPolicy: Always
-          command: ["bao", "agent", "-config=/etc/openbao/notify.hcl"]
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 65532
-            runAsGroup: 65532
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities: { drop: ["ALL"] }
-            seccompProfile: { type: RuntimeDefault }
-          startupProbe:
-            exec: { command: ["test", "-s", "/keys/.rendered"] }
-            periodSeconds: 2
-            failureThreshold: 60
-          resources:
-            requests: { cpu: 10m, memory: 32Mi }
-            limits: { memory: 64Mi }
-          volumeMounts:
-            - { name: keys, mountPath: /keys }
-            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
-            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
-            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
-      containers:
-        - name: notify
-          env:
-            - { name: FAIR_JWT_KEYS_DIR, value: /keys/jwt }
-            - { name: FAIR_NOTIFY_SECRETS_DIR, value: /keys/webhook-secrets }
-          volumeMounts:
-            - { name: keys, mountPath: /keys, readOnly: true }
-      volumes:
-        - name: keys
-          emptyDir: { medium: Memory, sizeLimit: 1Mi }
-        - name: openbao-agent
-          configMap: { name: fair-openbao-agent }
-        - name: openbao-ca
-          configMap: { name: openbao-ca }
-        - name: openbao-token
-          projected:
-            sources:
-              - serviceAccountToken: { audience: openbao, expirationSeconds: 600, path: token }
-
----
-# F-011 T-15: the integrate service.
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: integrate
-  namespace: fair-platform
-spec:
-  template:
-    spec:
-      securityContext:
-        fsGroup: 65532
-      initContainers:
-        - name: openbao-agent
-          image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
-          restartPolicy: Always
-          command: ["bao", "agent", "-config=/etc/openbao/integrate.hcl"]
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 65532
-            runAsGroup: 65532
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities: { drop: ["ALL"] }
-            seccompProfile: { type: RuntimeDefault }
-          startupProbe:
-            exec: { command: ["test", "-s", "/keys/.rendered"] }
-            periodSeconds: 2
-            failureThreshold: 60
-          resources:
-            requests: { cpu: 10m, memory: 32Mi }
-            limits: { memory: 64Mi }
-          volumeMounts:
-            - { name: keys, mountPath: /keys }
-            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
-            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
-            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
-      containers:
-        - name: integrate
-          env:
-            - { name: FAIR_JWT_KEYS_DIR, value: /keys/jwt }
-            - { name: FAIR_INTEGRATE_SECRETS_DIR, value: /keys/secrets }
-          volumeMounts:
-            - { name: keys, mountPath: /keys, readOnly: true }
-      volumes:
-        - name: keys
-          emptyDir: { medium: Memory, sizeLimit: 1Mi }
-        - name: openbao-agent
-          configMap: { name: fair-openbao-agent }
-        - name: openbao-ca
-          configMap: { name: openbao-ca }
-        - name: openbao-token
-          projected:
-            sources:
-              - serviceAccountToken: { audience: openbao, expirationSeconds: 600, path: token }

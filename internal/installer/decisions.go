@@ -129,6 +129,10 @@ type Hosts struct {
 	Keycloak      string `yaml:"keycloak"`
 	IngressCIDR   string `yaml:"ingress_cidr"`
 	APIServerCIDR string `yaml:"api_server_cidr"`
+	// InternalCIDRs (air-gapped only, required there): the installation's
+	// internal networks, private IPv4 ranges; the chart narrows notify's
+	// and integrate's egress to them (design §3.7, F-014 T-18b).
+	InternalCIDRs []string `yaml:"internal_cidrs"`
 }
 
 // KeyStore is the mode's key store (F-001 T-41).
@@ -565,6 +569,19 @@ func (d *Decisions) Check() []Problem {
 			bad(f, "is not an IPv4 range from /8 to /32")
 		}
 	}
+	switch {
+	case d.Mode == "air-gapped" && len(d.Hosts.InternalCIDRs) == 0:
+		bad("hosts.internal_cidrs", "air-gapped: the installation's internal networks are required (notify's and integrate's only destinations beyond the cluster)")
+	case d.Mode != "air-gapped" && len(d.Hosts.InternalCIDRs) > 0:
+		bad("hosts.internal_cidrs", "only in mode air-gapped")
+	case len(d.Hosts.InternalCIDRs) > 32:
+		bad("hosts.internal_cidrs", "at most 32 ranges")
+	}
+	for i, c := range d.Hosts.InternalCIDRs {
+		if !privateCIDR(c) || slices.Contains(d.Hosts.InternalCIDRs[:i], c) {
+			bad(fmt.Sprintf("hosts.internal_cidrs[%d]", i), "is not a distinct private IPv4 range (inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16) from /8 to /32")
+		}
+	}
 	if d.Registry != "" && !registryRE.MatchString(d.Registry) {
 		bad("registry", "is not a registry host and path")
 	}
@@ -678,6 +695,23 @@ func ipv4CIDR(s string) bool {
 	}
 	ones, _ := n.Mask.Size()
 	return ones >= 8 && ones <= 32
+}
+
+// privateCIDR reports whether s is an IPv4 range inside 10.0.0.0/8,
+// 172.16.0.0/12 or 192.168.0.0/16 (the chart's network.internalCIDRs).
+func privateCIDR(s string) bool {
+	if !ipv4CIDR(s) {
+		return false
+	}
+	_, n, _ := net.ParseCIDR(s)
+	ones, _ := n.Mask.Size()
+	for _, p := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"} {
+		_, r, _ := net.ParseCIDR(p)
+		if rp, _ := r.Mask.Size(); r.Contains(n.IP) && ones >= rp {
+			return true
+		}
+	}
+	return false
 }
 
 // publicHost reports whether a URL's host is a public IP address.

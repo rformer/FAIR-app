@@ -147,6 +147,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 10001
         runAsGroup: 10001
+        fsGroup: 10001 # Secret files are 0440: group-readable, never world-readable
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: manager

@@ -118,6 +118,7 @@ var BaseValues = map[string]any{
 	"stores.report.endpoint": "s3.fair.example:443",
 	"stores.report.region":   "us-gov-west-1",
 	"keycloak.host":          "id.fair.example",
+	"network.internalCIDRs":  []any{"10.40.0.0/16"}, // mode air-gapped's egress (F-014 T-18b)
 }
 
 // Options configure Check.

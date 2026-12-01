@@ -415,26 +415,28 @@ func TestChartMatchesFleet(t *testing.T) {
 
 	// OpenBao: the fleet's platform with deploy/k8s/keys/openbao applied by
 	// kustomize in place of the Secret mounts.
-	ob := openBaoKustomization(t, filepath.Join(art, DirPlatform))
-	obFleet := kustomizeObjects(t, env, filepath.Join(art, DirNamespaces), filepath.Join(art, DirMigrate), ob)
+	ob := openBaoKustomization(t, filepath.Join(art, DirPlatform), filepath.Join(art, DirMigrate))
+	obFleet := kustomizeObjects(t, env, filepath.Join(art, DirNamespaces), ob)
 	applyStoreEnv(obFleet, vals)
 	obVals := cloneJSON(vals)
 	setPath(obVals, "keyStore.kind", KeyStoreOpenBao)
 	compareObjects(t, "openbao", chartObjects(t, chart, obVals), obFleet, extra)
 }
 
-// openBaoKustomization copies the fleet's platform directory with the
-// OpenBao Agent patches (agent image: the release's OpenBao) and objects,
-// and the agent's ConfigMap generator, in place of the Secret mounts.
-func openBaoKustomization(t *testing.T, platform string) string {
+// openBaoKustomization copies the fleet's platform and migrate directories
+// with the OpenBao Agent patches (agent image: the release's OpenBao) and
+// objects, and the agent's ConfigMap generator, in place of the Secret
+// mounts.
+func openBaoKustomization(t *testing.T, platform, migrate string) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "openbao")
 	if err := os.MkdirAll(filepath.Join(dir, "keys"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	files, _ := filepath.Glob(filepath.Join(platform, "*.yaml"))
+	more, _ := filepath.Glob(filepath.Join(migrate, "*.yaml"))
 	var res []string
-	for _, f := range files {
+	for _, f := range append(files, more...) {
 		if filepath.Base(f) == "kustomization.yaml" {
 			continue
 		}
@@ -442,10 +444,11 @@ func openBaoKustomization(t *testing.T, platform string) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, filepath.Base(f)), b, 0o600); err != nil { // #nosec G703 -- a test directory
+		name := filepath.Base(filepath.Dir(f)) + "-" + filepath.Base(f)          // both directories have an iam.yaml
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil { // #nosec G703 -- a test directory
 			t.Fatal(err)
 		}
-		res = append(res, filepath.Base(f))
+		res = append(res, name)
 	}
 	src := filepath.Join(root, "deploy/k8s/keys/openbao")
 	ds, err := readDocs(filepath.Join(src, "sidecars.yaml"))
@@ -457,12 +460,12 @@ func openBaoKustomization(t *testing.T, platform string) string {
 	var others []string
 	for _, d := range ds {
 		text := agentRE.ReplaceAllString(d.text, chartImages()[OpenBaoComponent])
-		if d.kind == "Deployment" {
+		if d.kind == "Deployment" || d.kind == "Job" {
 			p := "keys/" + d.name + ".yaml"
 			if err := os.WriteFile(filepath.Join(dir, p), []byte(text), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			patches = append(patches, map[string]any{"path": p, "target": map[string]any{"kind": "Deployment", "name": d.name}})
+			patches = append(patches, map[string]any{"path": p, "target": map[string]any{"kind": d.kind, "name": d.name}})
 			continue
 		}
 		others = append(others, text)
@@ -568,6 +571,11 @@ func schemaLeaves(t *testing.T, s map[string]any, path string, leaves map[string
 				t.Errorf("%s: an unbounded integer", path)
 			}
 		case "boolean":
+		case "array":
+			items, _ := s["items"].(map[string]any)
+			if s["maxItems"] == nil || items["type"] != "string" || items["pattern"] == nil {
+				t.Errorf("%s: an unbounded array or items without a pattern", path)
+			}
 		default:
 			t.Errorf("%s: type %v", path, s["type"])
 		}
@@ -604,6 +612,11 @@ var allowedDiffs = []*regexp.Regexp{
 	regexp.MustCompile(`^(Deployment|DaemonSet|Job)/[^|]+\|\.spec\.template\.spec\.containers\[name=[^\]]+\]\.env\[name=(PGHOST|FAIR_PUBLIC_ORIGIN|FAIR_TRUSTED_PROXIES|FAIR_NOTIFY_BASE_URL|FAIR_INGRESS_ENDPOINTS|FAIR_DEPLOYMENT_MODE|FAIR_AUDIT_STORE_(BUCKET|ENDPOINT|REGION)|FAIR_REPORT_STORE_(BUCKET|ENDPOINT|REGION)|FAIR_AUDIT_STORAGE_QUOTA|KC_HOSTNAME|OPERATOR_IMAGE_NAME)\]\.value$`),
 	regexp.MustCompile(`^NetworkPolicy/[^|]+\|\.spec\.(ingress|egress)\[[0-9]+\]\.(from|to)\[[0-9]+\]\.ipBlock\.cidr$`),
 	regexp.MustCompile(`^Ingress/[^|]+\|\.spec\.(rules\[[0-9]+\]\.host|tls\[[0-9]+\]\.hosts\[[0-9]+\])$`),
+	// F-014 T-18b: the bundled database's volume (from audit.storageQuota)
+	// and, in mode air-gapped, notify's and integrate's rule to every
+	// address narrowed to the internal networks (its except list goes).
+	regexp.MustCompile(`^Cluster/[^|]+\|\.spec\.storage\.size$`),
+	regexp.MustCompile(`^NetworkPolicy/fair-platform/(notify|integrate)-egress\|\.spec\.egress\[[0-9]+\]\.to\[0\]\.ipBlock\.except \(structure\)$`),
 }
 
 // otherValues are valid values unlike every example value, with base's
@@ -627,6 +640,7 @@ func otherValues(t *testing.T, leaves map[string]map[string]any, base map[string
 		"stores.report.region":   "local",
 		"audit.storageQuota":     "2TiB",
 		"keyStore.kind":          KeyStoreSecrets,
+		"network.internalCIDRs":  []any{"192.168.20.0/24"},
 	}
 	if getPath(base, "keycloak.bundled") == true {
 		fixed["keycloak.host"] = "login.customer.example"
@@ -703,7 +717,20 @@ func TestChartValuesSchema(t *testing.T) {
 			setPath(m, "keycloak.bundled", true)
 			setPath(m, "postgres.bundled", true)
 		},
-		"keycloak host template": func(m map[string]any) { setPath(m, "keycloak.host", "{{ .Release.Name }}") },
+		"keycloak host template":      func(m map[string]any) { setPath(m, "keycloak.host", "{{ .Release.Name }}") },
+		"air-gapped without networks": func(m map[string]any) { setPath(m, "mode", "air-gapped") },
+		"public network": func(m map[string]any) {
+			setPath(m, "mode", "air-gapped")
+			setPath(m, "network.internalCIDRs", []any{"8.8.8.0/24"})
+		},
+		"open network": func(m map[string]any) {
+			setPath(m, "mode", "air-gapped")
+			setPath(m, "network.internalCIDRs", []any{"10.0.0.0/8", "0.0.0.0/0"})
+		},
+		"network template": func(m map[string]any) {
+			setPath(m, "mode", "air-gapped")
+			setPath(m, "network.internalCIDRs", []any{"{{ .Release.Name }}"})
+		},
 	} {
 		m := cloneJSON(vals)
 		mutate(m)
@@ -717,7 +744,13 @@ func TestChartValuesSchema(t *testing.T) {
 	// value is read.
 	actionRE := regexp.MustCompile(`\{\{-?\s*(.*?)\s*-?\}\}`)
 	refRE := regexp.MustCompile(`\.Values\.([A-Za-z0-9.]+)`)
-	condRE := regexp.MustCompile(`^if (\.Values\.(scanner|fipsProbe)\.enabled|\.Values\.(postgres|nats|objectStore|keycloak|openbao|collector)\.bundled|eq \.Values\.keyStore\.kind "(kubernetes-secrets|openbao)"|and( \((\.Values\.(scanner|fipsProbe)\.enabled|eq \.Values\.keyStore\.kind "(kubernetes-secrets|openbao)")\))+)$`)
+	condRE := regexp.MustCompile(`^if (\.Values\.(scanner|fipsProbe)\.enabled|\.Values\.(postgres|nats|objectStore|keycloak|openbao|collector)\.bundled|eq \.Values\.keyStore\.kind "(kubernetes-secrets|openbao)"|(eq|ne) \.Values\.mode "air-gapped"|and( \((\.Values\.(scanner|fipsProbe)\.enabled|eq \.Values\.keyStore\.kind "(kubernetes-secrets|openbao)"|(eq|ne) \.Values\.mode "air-gapped")\))+)$`)
+	// The two computed placeholders (F-014 T-18b), each only at its field.
+	computed := map[string]*regexp.Regexp{
+		airGappedTo:      regexp.MustCompile(`^\s*(- )?to: ` + regexp.QuoteMeta(airGappedTo) + `$`),
+		databaseSizeExpr: regexp.MustCompile(`^\s*size: ` + regexp.QuoteMeta(databaseSizeExpr) + `$`),
+	}
+	computedReads := map[string]string{airGappedTo: "network.internalCIDRs", databaseSizeExpr: "audit.storageQuota"}
 	lineRE := regexp.MustCompile(`(^|[\s{,\[-])(value|image|imageName|cidr|host|replicas): \{\{ |hosts: \[\{\{ `)
 	exprRE := regexp.MustCompile(`^(\.Values\.[A-Za-z0-9.]+|print( (\.Values\.[A-Za-z0-9.]+|"[^"{}]*"))+) \| toJson$`)
 	read := map[string]bool{}
@@ -730,6 +763,15 @@ func TestChartValuesSchema(t *testing.T) {
 			return err
 		}
 		for i, line := range strings.Split(string(b), "\n") {
+			for expr, re := range computed {
+				if strings.Contains(line, expr) {
+					if !re.MatchString(line) {
+						t.Errorf("%s:%d: a computed value outside its field: %s", p, i+1, line)
+					}
+					read[computedReads[expr]] = true
+					line = strings.ReplaceAll(line, expr, "")
+				}
+			}
 			for _, m := range actionRE.FindAllStringSubmatch(line, -1) {
 				a := m[1]
 				switch {
@@ -859,9 +901,19 @@ func TestChartValuesSchema(t *testing.T) {
 	for _, d := range mounts {
 		patched["Deployment/fair-platform/"+d.name] = true
 	}
+	sidecars, err := readDocs(filepath.Join(root, "deploy/k8s/keys/openbao/sidecars.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range sidecars {
+		if d.kind != "NetworkPolicy" {
+			patched[d.kind+"/fair-platform/"+d.name] = true
+		}
+	}
 	for k, o := range ob {
 		if x, ok := a[k]; !ok {
-			if !strings.HasPrefix(k, "ConfigMap/fair-platform/fair-openbao-agent") && !strings.HasPrefix(k, "NetworkPolicy/fair-platform/engine-egress-openbao") {
+			agentEgress := strings.HasPrefix(k, "NetworkPolicy/fair-platform/") && strings.HasSuffix(k, "-egress-openbao")
+			if k != "ConfigMap/fair-platform/fair-openbao-agent" && !agentEgress {
 				t.Errorf("openbao adds %s", k)
 			}
 		} else if !reflect.DeepEqual(o, x) && !patched[k] {

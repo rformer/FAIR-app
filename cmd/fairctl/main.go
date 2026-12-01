@@ -117,6 +117,8 @@ func run(args []string, e *env) int {
 	case "-h", "-help", "--help", "help":
 		say(e.stdout, "%s", usage())
 		return exitOK
+	case netprobeCommand: // the network probe's pods (T-18b), not a command of §6.2
+		return netprobe(e, args[1:])
 	}
 	if c, rest := lookup(args); c != nil {
 		return c.run(e, rest)

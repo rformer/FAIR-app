@@ -38,7 +38,10 @@ var provision = func(*env, *installer.Decisions, kubeFlags) (Provisioning, error
 var licenses installrun.Licenses
 
 // kubeFlags are the cluster flags' values.
-type kubeFlags struct{ kubeconfig, context string }
+type kubeFlags struct {
+	kubeconfig, context string
+	pkg, key            string // install: the package and the pinned key (the provisioning renders its chart, T-18b)
+}
 
 // installOutput is `fairctl install -output json`
 // (docs/formats/fairctl-install.schema.json).
@@ -130,7 +133,8 @@ func installCmd(e *env, args []string) int {
 		return out.Fail(name, exitUsage, installer.CodeInvalidDecisions, "decisions: "+err.Error())
 	}
 	sum := sha256.Sum256(raw)
-	kf := kubeFlags{kubeconfig: fs.Lookup("kubeconfig").Value.String(), context: fs.Lookup("context").Value.String()}
+	kf := kubeFlags{kubeconfig: fs.Lookup("kubeconfig").Value.String(), context: fs.Lookup("context").Value.String(),
+		pkg: fs.Lookup("package").Value.String(), key: *keyFile}
 	prov, err := provision(e, d, kf)
 	if err != nil {
 		return out.Fail(name, installer.ExitUnreachable, installer.CodeUnreachable, err.Error())

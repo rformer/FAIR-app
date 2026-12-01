@@ -127,6 +127,38 @@ func newNATSAuth(now time.Time) (*natsAuth, error) {
 	return a, nil
 }
 
+// InstallerNATSCreds issues fairctl a short-lived user of the bundled
+// NATS's platform account (F-014 T-18b: creating the JetStream streams),
+// signed with the account seed of Secret fair-nats-signing: JetStream's API
+// and replies only, expiring after ttl. It is held in memory, never stored.
+func InstallerNATSCreds(accountSeed []byte, now time.Time, ttl time.Duration) ([]byte, error) {
+	acct, err := nkeys.FromSeed(bytes.TrimSpace(accountSeed))
+	if err != nil {
+		return nil, fmt.Errorf("credentials: the NATS account seed: %w", err)
+	}
+	acctPub, err := acct.PublicKey()
+	if err != nil || !nkeys.IsValidPublicAccountKey(acctPub) {
+		return nil, fmt.Errorf("credentials: the NATS signing seed is not an account's")
+	}
+	kp, err := nkeys.CreateUser()
+	if err != nil {
+		return nil, err
+	}
+	pub, _ := kp.PublicKey()
+	seed, err := kp.Seed()
+	if err != nil {
+		return nil, err
+	}
+	defer clear(seed)
+	jwt, err := natsJWT(acct, map[string]any{"iat": now.Unix(), "exp": now.Add(ttl).Unix(), "iss": acctPub, "sub": pub, "name": "fairctl",
+		"nats": map[string]any{"type": "user", "version": 2, "subs": -1, "data": -1, "payload": -1,
+			"pub": map[string]any{"allow": []string{"$JS.API.>"}}, "sub": map[string]any{"allow": []string{"_INBOX.>"}}}})
+	if err != nil {
+		return nil, err
+	}
+	return creds(jwt, seed), nil
+}
+
 var b64 = base64.RawURLEncoding
 
 // natsJWT encodes and signs NATS JWT claims (the nats-io/jwt v2 format:

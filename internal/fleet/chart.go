@@ -22,7 +22,12 @@ package fleet
 //   - the bundled dependencies (F-014 T-08; design §3.3): one switch
 //     <dependency>.bundled per directory of deploy/bundled (Bundled), each
 //     including every object of that directory and nothing else, and the
-//     bundled Keycloak's public host (keycloak.host).
+//     bundled Keycloak's public host (keycloak.host);
+//   - the bundled database's volume, sized from audit.storageQuota plus
+//     DatabaseHeadroomGiB (F-014 T-18b; the preflight's capacity check);
+//   - in mode air-gapped, the egress of AirGappedEgress narrowed to the
+//     installation's internal networks (network.internalCIDRs, private
+//     ranges only; design §3.7, decided 2026-11-28).
 //
 // values.schema.json is closed (additionalProperties: false everywhere) and
 // every value is a pattern-checked string, an enum, a bounded integer or a
@@ -116,6 +121,29 @@ var ChartEnv = map[string]string{
 	"FAIR_AUDIT_STORAGE_QUOTA":   "audit.storageQuota",
 }
 
+// DatabaseHeadroomGiB is what the bundled database's volume holds beyond
+// the audit storage quota: the risk data, indexes and WAL (the sizing
+// guide's; preflight.Sizing.DatabaseBeyondAudit, held equal by test).
+const DatabaseHeadroomGiB = 20
+
+// databaseSizeExpr sizes the bundled database's volume (a CloudNativePG
+// Cluster's spec.storage.size) from the audit quota (GiB or TiB, the
+// schema's pattern): the quota in GiB plus the headroom.
+var databaseSizeExpr = fmt.Sprintf(`{{ add (mul (trimSuffix "GiB" (trimSuffix "TiB" .Values.audit.storageQuota) | atoi) (ternary 1024 1 (hasSuffix "TiB" .Values.audit.storageQuota))) %d | printf "%%dGi" | toJson }}`, DatabaseHeadroomGiB)
+
+// AirGappedEgress are the NetworkPolicies whose rule to every address
+// outside the cluster (0.0.0.0/0 but the cluster's ranges: notify's relay
+// and webhooks, integrate's sources) the chart narrows in mode air-gapped
+// to network.internalCIDRs (design §3.7, "Air-gapped egress").
+var AirGappedEgress = []string{"notify-egress", "integrate-egress"}
+
+// airGappedTo replaces such a rule's destinations: one ipBlock per internal
+// network, never an empty list (which would allow every destination).
+const airGappedTo = `{{ if not .Values.network.internalCIDRs }}{{ fail "network.internalCIDRs: mode air-gapped needs the installation's internal networks" }}{{ end }}[{{ range $i, $c := .Values.network.internalCIDRs }}{{ if $i }}, {{ end }}{ipBlock: {cidr: {{ $c | toJson }}}}{{ end }}]`
+
+const airGapped = `eq .Values.mode "air-gapped"`
+const notAirGapped = `ne .Values.mode "air-gapped"`
+
 // ChartSwitches are the deploy/k8s files whose objects (but namespaces) a
 // switch includes.
 var ChartSwitches = map[string]string{
@@ -137,6 +165,7 @@ const (
 	kindSwitch   = "switch"
 	kindReplicas = "replicas"
 	kindOptHost  = "optional-host" // a host, or "" while its dependency is not bundled
+	kindNetworks = "private-cidrs" // private IPv4 ranges
 )
 
 const (
@@ -160,7 +189,14 @@ var valueSchemas = map[string]map[string]any{
 	kindKeyStore: {"type": "string", "enum": []any{KeyStoreSecrets, KeyStoreOpenBao}},
 	kindSwitch:   {"type": "boolean"},
 	kindReplicas: {"type": "integer", "minimum": 2, "maximum": 20},
+	kindNetworks: {"type": "array", "maxItems": 32, "uniqueItems": true, "items": map[string]any{"type": "string", "pattern": privateCIDRPattern}},
 }
+
+// privateCIDRPattern is an IPv4 range inside 10.0.0.0/8, 172.16.0.0/12 or
+// 192.168.0.0/16, so no value can open an egress rule to the internet.
+var privateCIDRPattern = `^(10\.` + octet + `\.` + octet + `\.` + octet + `/([89]|[12][0-9]|3[0-2])` +
+	`|172\.(1[6-9]|2[0-9]|3[01])\.` + octet + `\.` + octet + `/(1[2-9]|2[0-9]|3[0-2])` +
+	`|192\.168\.` + octet + `\.` + octet + `/(1[6-9]|2[0-9]|3[0-2]))$`
 
 // chartValue is one value of the chart.
 type chartValue struct {
@@ -188,6 +224,7 @@ var staticValues = []chartValue{
 	{"scanner.enabled", kindSwitch, "Run posture-scanner: only when the administrator granted it Kubernetes access (consent, F-015 T-30).", true},
 	{"fipsProbe.enabled", kindSwitch, "Run fips-probe on every node (node FIPS evidence by probe; off when nodes are attested by label).", true},
 	{"keycloak.host", kindOptHost, "The bundled Keycloak's public host name (its own origin, not the platform's); required with keycloak.bundled.", ""},
+	{"network.internalCIDRs", kindNetworks, "The installation's internal networks (private IPv4 ranges): in mode air-gapped the only destinations of notify's and integrate's egress beyond the cluster; required there.", []any{}},
 }
 
 // chartValues are the static values and a switch per bundled dependency.
@@ -207,7 +244,9 @@ func bundledRules() []any {
 	}
 	then := on("postgres")
 	then["properties"].(map[string]any)["keycloak"] = map[string]any{"properties": map[string]any{"host": map[string]any{"minLength": 1}}}
-	return []any{map[string]any{"if": on("keycloak"), "then": then}}
+	airgapped := map[string]any{"properties": map[string]any{"mode": map[string]any{"const": "air-gapped"}}}
+	networks := map[string]any{"properties": map[string]any{"network": map[string]any{"properties": map[string]any{"internalCIDRs": map[string]any{"minItems": 1}}}}}
+	return []any{map[string]any{"if": on("keycloak"), "then": then}, map[string]any{"if": airgapped, "then": networks}}
 }
 
 // ChartOptions are RenderChart's inputs.
@@ -330,11 +369,15 @@ func RenderChart(o ChartOptions, out string) error {
 
 	// The key stores: each patched Deployment once per store, its patch
 	// merged in.
+	// (A Deployment or Job the OpenBao set patches but secret-mounts.yaml
+	// does not mounts no key directory: with Kubernetes Secrets it is the
+	// reference manifest as it is; with OpenBao its platform credentials
+	// come from the agent, F-014 T-18b.)
 	var expanded []chartDoc
 	for _, d := range docs {
 		top := d.node.Content[0]
 		name := mapGet(mapGet(top, "metadata"), "name")
-		if mapGet(top, "kind").Value != "Deployment" || name == nil {
+		if kind := mapGet(top, "kind").Value; kind != "Deployment" && kind != "Job" || name == nil {
 			expanded = append(expanded, d)
 			continue
 		}
@@ -343,22 +386,48 @@ func RenderChart(o ChartOptions, out string) error {
 			expanded = append(expanded, d)
 			continue
 		}
-		if sp == nil || op == nil {
-			return fmt.Errorf("fleet: Deployment %s has key mounts for one key store only", name.Value)
+		if op == nil {
+			return fmt.Errorf("fleet: %s has key mounts for Kubernetes Secrets only", name.Value)
 		}
 		for _, ks := range []struct {
 			kind  string
 			patch *yaml.Node
 		}{{KeyStoreSecrets, sp}, {KeyStoreOpenBao, op}} {
 			n := copyNode(d.node)
-			if err := mergeNode(n.Content[0], ks.patch.Content[0], ""); err != nil {
-				return fmt.Errorf("fleet: Deployment %s, %s key mounts: %w", name.Value, ks.kind, err)
+			if ks.patch != nil {
+				if err := mergeNode(n.Content[0], ks.patch.Content[0], ""); err != nil {
+					return fmt.Errorf("fleet: %s, %s key mounts: %w", name.Value, ks.kind, err)
+				}
 			}
 			expanded = append(expanded, chartDoc{d.file, append(slices.Clone(d.conds), keyStoreCond(ks.kind)), n})
 		}
 	}
 
 	t := &templater{defaults: map[string]any{}, replicas: map[string]int{}, registry: o.registry(), imageRE: releaseImageRE(o.registry())}
+
+	// Air-gapped egress: each policy of AirGappedEgress twice, as it is
+	// outside mode air-gapped and narrowed in it.
+	var moded []chartDoc
+	narrowed := 0
+	for _, d := range expanded {
+		top := d.node.Content[0]
+		name := mapGet(mapGet(top, "metadata"), "name")
+		if mapGet(top, "kind").Value != "NetworkPolicy" || name == nil || !slices.Contains(AirGappedEgress, name.Value) {
+			moded = append(moded, d)
+			continue
+		}
+		n := copyNode(d.node)
+		if err := narrowEgress(t, n); err != nil {
+			return fmt.Errorf("fleet: NetworkPolicy %s: %w", name.Value, err)
+		}
+		narrowed++
+		moded = append(moded, chartDoc{d.file, append(slices.Clone(d.conds), notAirGapped), d.node},
+			chartDoc{d.file, append(slices.Clone(d.conds), airGapped), n})
+	}
+	if narrowed != len(AirGappedEgress) {
+		return fmt.Errorf("fleet: %d of the air-gapped egress policies %v found", narrowed, AirGappedEgress)
+	}
+	expanded = moded
 	files := map[string][]string{}
 	var order []string
 	for _, d := range expanded {
@@ -442,9 +511,12 @@ func openBaoSet(o ChartOptions, patches map[string]*yaml.Node) ([]chartDoc, erro
 		if err != nil {
 			return nil, err
 		}
-		if d.kind == "Deployment" {
+		if d.kind == "Deployment" || d.kind == "Job" {
 			patches[d.name] = n
 			continue
+		}
+		if d.name == migrateEgressOpenBao {
+			hook(n, "-5")
 		}
 		docs = append(docs, chartDoc{"keys-openbao.yaml", []string{keyStoreCond(KeyStoreOpenBao)}, n})
 	}
@@ -481,10 +553,23 @@ func openBaoSet(o ChartOptions, patches map[string]*yaml.Node) ([]chartDoc, erro
 		if err := n.Encode(cm); err != nil {
 			return nil, err
 		}
-		n.HeadComment = "Generated from deploy/k8s/keys/openbao (its configMapGenerator)."
-		docs = append(docs, chartDoc{"keys-openbao.yaml", []string{keyStoreCond(KeyStoreOpenBao)}, &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{&n}}})
+		n.HeadComment = "Generated from deploy/k8s/keys/openbao (its configMapGenerator). A hook: the migration Job's agent needs it before the release's objects exist."
+		doc := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{&n}}
+		hook(doc, "-5")
+		docs = append(docs, chartDoc{"keys-openbao.yaml", []string{keyStoreCond(KeyStoreOpenBao)}, doc})
 	}
 	return docs, nil
+}
+
+// migrateEgressOpenBao is the migration Job's egress to OpenBao: a hook
+// with the Job (weight -5, as its other egress policy).
+const migrateEgressOpenBao = "iam-migrate-egress-openbao"
+
+// hook makes an object a pre-install and pre-upgrade hook at weight.
+func hook(n *yaml.Node, weight string) {
+	setAnnotation(n, "helm.sh/hook", "pre-install,pre-upgrade")
+	setAnnotation(n, "helm.sh/hook-weight", weight)
+	setAnnotation(n, "helm.sh/hook-delete-policy", "before-hook-creation")
 }
 
 // readHooks reads the chart-only hook objects; each must be a Helm hook.
@@ -691,6 +776,17 @@ func mergeNode(dst, src *yaml.Node, field string) error {
 			if strings.HasPrefix(k.Value, "$") {
 				return fmt.Errorf("patch directive %s is not supported", k.Value)
 			}
+			if v.Kind == yaml.ScalarNode && v.Tag == "!!null" {
+				// A null deletes the field, as in a strategic-merge patch
+				// (the OpenBao set replaces Secret volumes by emptyDirs).
+				for j := 0; j+1 < len(dst.Content); j += 2 {
+					if dst.Content[j].Value == k.Value {
+						dst.Content = append(dst.Content[:j], dst.Content[j+2:]...)
+						break
+					}
+				}
+				continue
+			}
 			if dv := mapGet(dst, k.Value); dv != nil {
 				if err := mergeNode(dv, v, k.Value); err != nil {
 					return fmt.Errorf("%s: %w", k.Value, err)
@@ -832,6 +928,9 @@ func (t *templater) walk(n *yaml.Node, kind, name string, path []string) error {
 				if err := t.image(v); err != nil {
 					return err
 				}
+				continue
+			case kind == "Cluster" && slices.Equal(p, []string{"spec", "storage", "size"}):
+				setToken(v, t.token(databaseSizeExpr, "audit.storageQuota"))
 				continue
 			case kind == "Deployment" && slices.Equal(p, []string{"spec", "replicas"}):
 				r, err := strconv.Atoi(v.Value)
@@ -1130,4 +1229,29 @@ func valuesYAML(values map[string]any) ([]byte, error) {
 		return nil, err
 	}
 	return []byte(b.String()), nil
+}
+
+// narrowEgress replaces the destinations of the policy's one egress rule
+// to every address (an ipBlock 0.0.0.0/0) by the internal networks.
+func narrowEgress(t *templater, doc *yaml.Node) error {
+	rules := mapGet(mapGet(doc.Content[0], "spec"), "egress")
+	if rules == nil {
+		return errors.New("no egress rules")
+	}
+	found := 0
+	for _, r := range rules.Content {
+		to := mapGet(r, "to")
+		if to == nil || to.Kind != yaml.SequenceNode || len(to.Content) != 1 {
+			continue
+		}
+		if c := mapGet(mapGet(to.Content[0], "ipBlock"), "cidr"); c != nil && c.Value == "0.0.0.0/0" {
+			*to = yaml.Node{Kind: yaml.ScalarNode}
+			setToken(to, t.token(airGappedTo, "network.internalCIDRs"))
+			found++
+		}
+	}
+	if found != 1 {
+		return fmt.Errorf("%d egress rules to 0.0.0.0/0, want 1", found)
+	}
+	return nil
 }

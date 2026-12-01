@@ -25,3 +25,7 @@ internal/changeevidence/testdata/** text eol=lf
 # Access requests and their schema (F-012 T-18): one form on every checkout.
 deploy/fleet/access/** text eol=lf
 internal/accessctl/testdata/** text eol=lf
+
+# OpenBao Agent configurations and templates (F-014 T-18b): rendered as-is
+# into the pods, generated from internal/credentials.Agents; LF everywhere.
+deploy/k8s/keys/openbao/** text eol=lf

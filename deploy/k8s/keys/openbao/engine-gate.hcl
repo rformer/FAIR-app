@@ -1,6 +1,8 @@
-# F-005 T-10 (as F-001 T-41): OpenBao Agent for engine-gate in the engine pod (self-hosted). Kubernetes auth with
-# a projected service-account token for OpenBao's audience; renders the keys
-# into the pod's in-memory /keys and refreshes them every minute.
+# Generated from internal/credentials.Agents (F-001 T-41, F-014 T-18b): the OpenBao Agent of
+# Deployment/engine (self-hosted). It logs in at auth/kubernetes (a JWT auth method
+# fairctl configures to validate the projected ServiceAccount token, audience
+# openbao, offline) as role fair-engine-gate, renders the entries into the pod's
+# memory and refreshes them every minute.
 vault {
   address = "https://openbao.openbao.svc:8200"
   ca_cert = "/etc/openbao/ca/ca.crt"

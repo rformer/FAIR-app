@@ -34,6 +34,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
+        fsGroup: 65532 # Secret files are 0440: group-readable, never world-readable
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: notify
@@ -76,11 +77,11 @@ spec:
             - { name: smtp, mountPath: /keys/smtp, readOnly: true }
       volumes:
         - name: tls
-          secret: { secretName: notify-tls }
+          secret: { secretName: notify-tls, defaultMode: 0440 }
         - name: db
           secret: { secretName: notify-db-app, defaultMode: 0400 }
         - name: db-ca
-          secret: { secretName: db-ca }
+          secret: { secretName: db-ca, defaultMode: 0440 }
         # The customer's own Secret with the relay's password, if it needs one.
         - name: smtp
           secret: { secretName: fair-notify-smtp, defaultMode: 288, optional: true } # 0440

@@ -1,9 +1,11 @@
-{{- /* F-001 T-41: renders the iam's keys from OpenBao into /keys/<dir>/<file>,
-     0640, owned by the service's user: the agent rewrites them on every
-     refresh, the service reads them through a read-only mount. Only names a
-     key directory can hold are written. The output below is the readiness
-     marker. */ -}}
+{{- /* Generated from internal/credentials.Agents (F-001 T-41, F-014 T-18b): renders Deployment/iam's
+     entries from OpenBao, the service keys into /keys/<dir>/<file> and the platform
+     credentials into /render/<volume>/<file>, mode 0640, owned by the services' user: the
+     agent rewrites them on every refresh, the containers read them through
+     read-only mounts. Only names a key directory can hold are written. The
+     output below is the readiness marker. */ -}}
 {{- with secret "secret/data/fair/iam/jwt" }}{{ range $name, $value := .Data.data }}{{ if regexMatch "^[A-Za-z0-9_-][A-Za-z0-9_.-]*$" $name }}{{ writeToFile (printf "/keys/jwt/%s" $name) "65532" "65532" "0640" $value }}{{ end }}{{ end }}{{ end }}
 {{- with secret "secret/data/fair/iam/login-ticket" }}{{ range $name, $value := .Data.data }}{{ if regexMatch "^[A-Za-z0-9_-][A-Za-z0-9_.-]*$" $name }}{{ writeToFile (printf "/keys/login-ticket/%s" $name) "65532" "65532" "0640" $value }}{{ end }}{{ end }}{{ end }}
 {{- with secret "secret/data/fair/iam/secrets" }}{{ range $name, $value := .Data.data }}{{ if regexMatch "^[A-Za-z0-9_-][A-Za-z0-9_.-]*$" $name }}{{ writeToFile (printf "/keys/secrets/%s" $name) "65532" "65532" "0640" $value }}{{ end }}{{ end }}{{ end }}
+{{- with secret "secret/data/fair/platform/iam-tls" }}{{ range $name, $value := .Data.data }}{{ if regexMatch "^[A-Za-z0-9_-][A-Za-z0-9_.-]*$" $name }}{{ writeToFile (printf "/render/tls/%s" $name) "65532" "65532" "0640" $value }}{{ end }}{{ end }}{{ end }}
 rendered

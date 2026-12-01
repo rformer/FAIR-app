@@ -28,6 +28,9 @@ spec:
       restartPolicy: Never
       securityContext:
         runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532 # Secret files are 0440: group-readable, never world-readable
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: breakglass
@@ -57,4 +60,4 @@ spec:
         - name: migrator
           secret: { secretName: iam-db-migrator, defaultMode: 0400 }
         - name: db-ca
-          secret: { secretName: db-ca }
+          secret: { secretName: db-ca, defaultMode: 0440 }

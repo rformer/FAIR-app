@@ -57,6 +57,13 @@ func ChartValues(d *Decisions) map[string]any {
 	set("ingress.host", ingress)
 	set("ingress.cidr", d.Hosts.IngressCIDR)
 	set("apiServer.cidr", d.Hosts.APIServerCIDR)
+	if len(d.Hosts.InternalCIDRs) > 0 {
+		nets := make([]any, len(d.Hosts.InternalCIDRs))
+		for i, c := range d.Hosts.InternalCIDRs {
+			nets[i] = c
+		}
+		set("network.internalCIDRs", nets)
+	}
 	st := dep.ObjectStore
 	endpoint := BundledObjectStoreAddr
 	if !st.Bundled {
