@@ -975,6 +975,24 @@ events:
     severities: [high]
     attributes: []
     description: "SecOps notification (SaaS): the Restricted BU overlay was weakened"
+  - type: posture.deployment_exception_created
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [approved_by, check_id, exception_id, expires_at, finding_severity, owner, preflight_run, release, subject]
+    description: "A preflight override was recorded as a deployment exception by the installer, expiring after exception.max_duration (F-014 T-16, AC-20; design §3.8)"
+  - type: posture.deployment_exception_expired
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [check_id, exception_id, expires_at, recheck_requested_at, subject]
+    description: "A deployment exception expired; its check is re-checked by the scanner's next run, and a still-failing check opens deployment_exception_expired (F-014 T-16, AC-20)"
+  - type: posture.deployment_exception_renewed
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [approved_by, check_id, exception_id, expires_at, owner, renewal_id, renewed_from, subject]
+    description: "A deployment exception was renewed with dual approval (approval kind deployment_exception.renew; F-014 T-16, AC-20)"
   - type: posture.drift_acknowledged
     category: configuration
     severities: [low]

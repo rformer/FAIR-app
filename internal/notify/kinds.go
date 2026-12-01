@@ -43,6 +43,8 @@ var Kinds = []Kind{
 	{"setting.exception_expiring", "posture", "setting.exception_expiring", true, true, "A security setting exception expires soon"},
 	{"setting.exception_reverted", "posture", "setting.exception_reverted", true, true, "A security setting exception expired and was reverted"},
 	{"setting.revert_failed", "posture", "setting.revert_failed", true, true, "A security setting could not be reverted"},
+	// F-014 T-16: preflight overrides recorded as deployment exceptions.
+	{"deployment_exception.expiring", "posture", "deployment_exception.expiring", true, true, "A deployment exception (a preflight override) expires soon"},
 	{"breakglass.login", "iam", "breakglass.login", true, true, "A break-glass account signed in"},
 	{"breakglass.emergency_enabled", "iam", "breakglass.emergency_enabled", true, true, "Break-glass was enabled in an emergency"},
 	{"finding.opened", "finding", "finding.opened", true, true, "A high or critical security finding opened"},

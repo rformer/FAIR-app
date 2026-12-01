@@ -20,7 +20,7 @@ func TestNotifySchema(t *testing.T) {
 	if got := len(e.install.Kinds.Added); got != len(notify.Kinds) {
 		t.Fatalf("install synced %d kinds, want %d", got, len(notify.Kinds))
 	}
-	if got := e.adminQuery("SELECT count(*) FILTER (WHERE mandatory) || '/' || count(*) FILTER (WHERE security) || '/' || count(*) FROM notify.kind"); got != "13/6/24" { // F-011 T-17: integration.run_failed
+	if got := e.adminQuery("SELECT count(*) FILTER (WHERE mandatory) || '/' || count(*) FILTER (WHERE security) || '/' || count(*) FROM notify.kind"); got != "14/7/25" { // F-014 T-16: deployment_exception.expiring
 		t.Errorf("kinds mandatory/security/total = %s", got)
 	}
 

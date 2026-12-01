@@ -37,6 +37,8 @@ func ExportPOAM(s ExportSnapshot) ([]byte, error) {
 //     yet reverted), instance-wide, for a BU or a Restricted BU overlay, with
 //     its justification, owner, approver, creation and expiry, value and the
 //     bound when it was created;
+//   - an item per open deployment exception (F-014 T-16: a preflight
+//     override, active or expired while its re-check has not passed);
 //   - an item per instance-wide deviation without an exception (below the
 //     hard floor, or out of bounds);
 //   - each item names its controls and relates the observations of its
@@ -115,6 +117,39 @@ func BuildPOAM(s ExportSnapshot) *oscal.Document {
 		ps = append(ps, controlProps(x.Key)...)
 		item := oscal.POAMItem{UUID: uuidV5("poam-item/exception/" + x.ID), Title: title, Description: desc, Props: &ps, Remarks: remarks}
 		relate(&item, x.Key, x.BUID == "" && !x.Overlay, driftSubject(x.Key, x.BUID, x.Overlay), "exception:"+x.ID)
+		items = append(items, item)
+	}
+
+	// Deployment exceptions (F-014 T-16, design §3.8): one item each.
+	for _, d := range sortedDeploymentExceptions(s.DeploymentExceptions) {
+		expiry := d.ExpiresAt.UTC().Format(time.RFC3339)
+		by := "the installer"
+		if d.Operator != "" {
+			by = "the installer (" + d.Operator + ")"
+		}
+		if d.RenewedFrom != "" {
+			by = "a renewal"
+		}
+		desc := fmt.Sprintf("The deployment check %s failed on %s (%s severity) and proceeds under an override recorded by %s. "+
+			"Approved by user %s, owned by user %s, expires %s. Reason: %s", d.CheckID, d.Subject, d.Severity, by, d.ApprovedBy, d.OwnerID,
+			expiry, strings.TrimSpace(d.Reason))
+		remarks := "At expiry the check is re-checked; while it still fails, the high finding deployment_exception_expired stays open " +
+			"and fairctl upgrade refuses. Renewal needs dual approval."
+		if d.State == "expired" {
+			remarks = "The exception expired at " + expiry + "; its re-check is " + d.Recheck + ". fairctl upgrade refuses until the check " +
+				"passes or the exception is renewed with dual approval."
+		}
+		ps := props("fair-item-kind", "deployment-exception", "fair-deployment-exception", d.ID, "fair-check", d.CheckID,
+			"fair-check-source", d.CheckSource, "fair-subject", d.Subject, "fair-severity", d.Severity, "fair-justification", d.Reason,
+			"fair-operator", d.Operator, "fair-owner", d.OwnerID, "fair-approved-by", d.ApprovedBy,
+			"fair-created", d.CreatedAt.UTC().Format(time.RFC3339Nano), "fair-expires", d.ExpiresAt.UTC().Format(time.RFC3339Nano),
+			"fair-renewed-from", d.RenewedFrom, "fair-state", d.State, "fair-recheck", d.Recheck)
+		for _, c := range oscalControlIDs(d.Controls) {
+			ps = append(ps, prop("fair-control", c)...)
+		}
+		item := oscal.POAMItem{UUID: uuidV5("poam-item/deployment-exception/" + d.ID), Title: "Deployment exception: " + d.CheckID + " on " + d.Subject,
+			Description: desc, Props: &ps, Remarks: remarks}
+		relate(&item, "", false, d.Subject, "deployment_exception:"+d.ID)
 		items = append(items, item)
 	}
 

@@ -51,6 +51,30 @@ type ExportSnapshot struct {
 	Checks         []SnapshotCheck       `json:"checks"`
 	Observations   []SnapshotObservation `json:"observations"` // deployment observations (node FIPS evidence)
 	Exceptions     []SnapshotException   `json:"exceptions"`   // open: active or revert_failed (T-34)
+	// DeploymentExceptions are the open preflight overrides (F-014 T-16):
+	// active, or expired while their re-check has not passed.
+	DeploymentExceptions []SnapshotDeploymentException `json:"deployment_exceptions,omitempty"`
+}
+
+// SnapshotDeploymentException is an open deployment exception (F-014 T-16;
+// design §3.8): a failed preflight finding overridden at install.
+type SnapshotDeploymentException struct {
+	ID          string          `json:"id"`
+	CheckID     string          `json:"check_id"`
+	CheckSource string          `json:"check_source"`
+	Subject     string          `json:"subject"`
+	Severity    string          `json:"severity"`
+	Controls    []string        `json:"controls"`
+	Finding     json.RawMessage `json:"finding"`
+	Reason      string          `json:"reason"`
+	Operator    string          `json:"operator,omitempty"`
+	OwnerID     string          `json:"owner_id"`
+	ApprovedBy  string          `json:"approved_by"`
+	CreatedAt   time.Time       `json:"created_at"`
+	ExpiresAt   time.Time       `json:"expires_at"`
+	RenewedFrom string          `json:"renewed_from,omitempty"`
+	State       string          `json:"state"`
+	Recheck     string          `json:"recheck,omitempty"`
 }
 
 // SnapshotProfile is the active profile.
@@ -177,6 +201,20 @@ func LoadExportSnapshot(ctx context.Context, db *pgxpool.Pool) (ExportSnapshot, 
 	})
 	if err != nil {
 		return s, mapErr(err)
+	}
+
+	des, err := DeploymentExceptions(ctx, tx)
+	if err != nil {
+		return s, err
+	}
+	for _, d := range des {
+		if !d.Open() {
+			continue
+		}
+		s.DeploymentExceptions = append(s.DeploymentExceptions, SnapshotDeploymentException{ID: d.ID, CheckID: d.CheckID,
+			CheckSource: d.CheckSource, Subject: d.Subject, Severity: d.Severity, Controls: d.Controls, Finding: d.Finding, Reason: d.Reason,
+			Operator: d.Operator, OwnerID: d.OwnerID, ApprovedBy: d.ApprovedBy, CreatedAt: d.CreatedAt, ExpiresAt: d.ExpiresAt,
+			RenewedFrom: d.RenewedFrom, State: d.State, Recheck: d.Recheck})
 	}
 
 	fs, err := Findings(ctx, tx, time.Time{})
@@ -499,8 +537,55 @@ func assess(s ExportSnapshot) arParts {
 			driftBySubject[f.Subject] = append(driftBySubject[f.Subject], of.UUID)
 		}
 	}
+	// Deployment exceptions (F-014 T-16, design §3.8): each control of an
+	// overridden check is "not satisfied, excepted" until the exception is
+	// renewed, or its re-check passes after expiry.
+	for _, d := range sortedDeploymentExceptions(s.DeploymentExceptions) {
+		cids := oscalControlIDs(d.Controls)
+		if len(cids) == 0 {
+			cids = []string{"cm-6"}
+		}
+		expiry := d.ExpiresAt.UTC().Format(time.RFC3339)
+		var related []oscal.RelatedObservation
+		if id, ok := checkObs[d.CheckID]; ok {
+			related = append(related, oscal.RelatedObservation{ObservationUuid: id})
+		}
+		for _, cid := range cids {
+			controls[cid] = true
+			of := oscal.Finding{
+				UUID:  uuidV5("finding/deployment-exception/" + d.ID + "/" + cid),
+				Title: "Excepted: " + d.CheckID + ": " + d.Subject,
+				Description: fmt.Sprintf("The deployment check %s failed on %s (%s severity) and was overridden as a deployment exception "+
+					"(%s, expires %s). Reason: %s", d.CheckID, d.Subject, d.Severity, d.State, expiry, strings.TrimSpace(d.Reason)),
+				Props: ptr(props("fair-assessment-status", "excepted", "fair-deployment-exception", d.ID, "fair-check", d.CheckID,
+					"fair-subject", d.Subject, "fair-state", d.State, "fair-recheck", d.Recheck,
+					"fair-expires", d.ExpiresAt.UTC().Format(time.RFC3339Nano))),
+				Target: oscal.FindingTarget{
+					Type: "objective-id", TargetId: cid,
+					Status: oscal.ObjectiveStatus{State: "not-satisfied", Reason: "other",
+						Remarks: "Not satisfied, excepted: deployment exception " + d.ID + " until " + expiry + "."},
+				},
+			}
+			if len(related) > 0 {
+				of.RelatedObservations = &related
+			}
+			findings = append(findings, of)
+			driftBySubject["deployment_exception:"+d.ID] = append(driftBySubject["deployment_exception:"+d.ID], of.UUID)
+		}
+	}
 	findings = append(findings, notAssessed...)
 	return arParts{observations, findings, controls, settingObs, driftBySubject}
+}
+
+// sortedDeploymentExceptions orders deployment exceptions by expiry, check,
+// subject and id.
+func sortedDeploymentExceptions(in []SnapshotDeploymentException) []SnapshotDeploymentException {
+	out := slices.Clone(in)
+	slices.SortFunc(out, func(x, y SnapshotDeploymentException) int {
+		return cmp.Or(x.ExpiresAt.Compare(y.ExpiresAt), strings.Compare(x.CheckID, y.CheckID), strings.Compare(x.Subject, y.Subject),
+			strings.Compare(x.ID, y.ID))
+	})
+	return out
 }
 
 // platformComponent is the platform as an OSCAL component, linked to its

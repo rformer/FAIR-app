@@ -109,6 +109,33 @@ components:
               last_sent_at: { type: [string, "null"], format: date-time }
               last_error: { type: [string, "null"] }
         storage: { type: [object, "null"] }
+    DeploymentException:
+      type: object
+      description: >
+        A preflight override recorded as an expiring exception (F-014 design §3.8). state is active, expired, renewed
+        or superseded; recheck (expired only) is pending, passed, failing (the high finding deployment_exception_expired
+        is open) or unverified (Kubernetes access not granted, or a preflight-only check the next preflight re-checks).
+      required: [exception_id, check_id, check_source, subject, severity, controls, reason, owner_id, approved_by, created_at, expires_at, state]
+      properties:
+        exception_id: { type: string, format: uuid }
+        check_id: { type: string }
+        check_source: { enum: [drift, preflight] }
+        subject: { type: string }
+        severity: { enum: [low, medium, high, critical] }
+        controls: { type: array, items: { type: string } }
+        finding: { type: object, description: The finding as the preflight report gave it }
+        reason: { type: string }
+        operator: { type: string, description: The installer's stated name (install-time exceptions) }
+        preflight_run: { type: string, format: uuid }
+        release: { type: string }
+        owner_id: { type: string, format: uuid }
+        approved_by: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        renewed_from: { type: string, format: uuid }
+        state: { enum: [active, expired, renewed, superseded] }
+        recheck_requested_at: { type: string, format: date-time }
+        recheck: { enum: [pending, passed, failing, unverified] }
     ChangeOutcome:
       type: object
       properties:
@@ -122,6 +149,7 @@ components:
 tags:
   - { name: audit-trail, description: "Audit trail verification status (F-002)" }
   - { name: changes, description: "Setting change history" }
+  - { name: deployment-exceptions, description: "Preflight runs and deployment exceptions (F-014)" }
   - { name: drift, description: "Drift findings" }
   - { name: exceptions, description: "Exceptions and renewals" }
   - { name: exports, description: "OSCAL exports" }
@@ -422,3 +450,54 @@ paths:
         "200": { description: Export, content: { application/json: { schema: { $ref: "#/components/schemas/Export" } } } }
         "404": { $ref: "#/components/responses/Error" }
         "500": { description: The export cannot be reproduced from its record (export_not_reproducible) }
+  /preflight:
+    get:
+      operationId: preflight
+      tags: [deployment-exceptions]
+      summary: Recorded preflight runs, newest first, and the deployment exceptions (F-014 design §6.1)
+      x-permission: posture.view
+      responses: { "200": { description: Runs and deployment exceptions } }
+  /deployment-exceptions:
+    get:
+      operationId: deploymentExceptions
+      tags: [deployment-exceptions]
+      summary: Deployment exceptions (preflight overrides), active first, with the re-check of expired ones (F-014 T-16)
+      x-permission: posture.view
+      responses: { "200": { description: Deployment exceptions, content: { application/json: { schema: { type: object, properties: { deployment_exceptions: { type: array, items: { $ref: "#/components/schemas/DeploymentException" } } } } } } } }
+  /deployment-exceptions/{id}:
+    get:
+      operationId: deploymentException
+      tags: [deployment-exceptions]
+      summary: One deployment exception
+      x-permission: posture.view
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: Deployment exception, content: { application/json: { schema: { $ref: "#/components/schemas/DeploymentException" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /deployment-exceptions/{id}/renew:
+    post:
+      operationId: renewDeploymentException
+      tags: [deployment-exceptions]
+      x-reason-field: justification
+      x-audit-events: [approval.requested]
+      summary: Request renewal of a deployment exception, active or expired while its check still fails (dual approval, deployment_exception.renew)
+      x-permission: settings.change
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [justification], properties: { justification: { type: string }, duration: { type: string, description: "A Go duration, at most exception.max_duration (the default)" } } } } } }
+      responses:
+        "202": { description: Renewal requested }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /deployment-exceptions/{id}/apply:
+    post:
+      operationId: applyDeploymentRenewal
+      tags: [deployment-exceptions]
+      x-audit-events: [posture.deployment_exception_renewed, approval.consumed]
+      summary: Apply the exception's pending renewal once a second holder of settings.approve approved it
+      x-permission: settings.change
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: false, content: { application/json: { schema: { type: object, properties: { reason: { type: string } } } } } }
+      responses:
+        "200": { description: The new exception, content: { application/json: { schema: { $ref: "#/components/schemas/DeploymentException" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "No pending renewal, not yet approved, or no longer renewable (not_applicable)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }

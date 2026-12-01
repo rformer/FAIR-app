@@ -131,12 +131,16 @@ func ExceptionNotices(ctx context.Context, db *pgxpool.Pool, em audit.Emitter) (
 	return out, nil
 }
 
-// RunNotices runs ExceptionNotices every interval until ctx ends.
+// RunNotices runs ExceptionNotices and DeploymentExceptionNotices every
+// interval until ctx ends.
 func RunNotices(ctx context.Context, db *pgxpool.Pool, em audit.Emitter, every time.Duration, onError func(error)) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		if _, err := ExceptionNotices(ctx, db, em); err != nil && ctx.Err() == nil {
+			onError(err)
+		}
+		if _, err := DeploymentExceptionNotices(ctx, db); err != nil && ctx.Err() == nil {
 			onError(err)
 		}
 		select {

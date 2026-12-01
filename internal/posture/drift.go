@@ -41,7 +41,8 @@ const (
 	defaultFullScanEach = 15 * time.Minute
 )
 
-var driftChecks = []string{CheckRowMAC, CheckHardFloor, CheckDeviation, CheckMissedRevert, CheckExpiryTrail, CheckSettingsMatch, CheckStaleCache}
+var driftChecks = []string{CheckRowMAC, CheckHardFloor, CheckDeviation, CheckMissedRevert, CheckExpiryTrail, CheckSettingsMatch, CheckStaleCache,
+	CheckDeploymentExceptionExpired}
 
 // Drift scans for application drift.
 type Drift struct {

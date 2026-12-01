@@ -108,7 +108,8 @@ func RevertDue(ctx context.Context, db *pgxpool.Pool, em audit.Emitter, pub Publ
 	return out, nil
 }
 
-// RunReverts runs RevertDue every interval until ctx ends. Every failure is
+// RunReverts runs RevertDue (and ExpireDeploymentExceptions) every
+// interval until ctx ends. Every failure is
 // reported to onError; the failures themselves are retried by the schedule
 // recorded in the database.
 func RunReverts(ctx context.Context, db *pgxpool.Pool, em audit.Emitter, pub Publisher, every time.Duration, onError func(error)) {
@@ -123,6 +124,11 @@ func RunReverts(ctx context.Context, db *pgxpool.Pool, em audit.Emitter, pub Pub
 			if o.Err != nil {
 				onError(fmt.Errorf("revert of exception %s (%s) failed: %w", o.ExceptionID, o.Key, o.Err))
 			}
+		}
+		// Deployment exceptions (F-014 T-16) expire on the same schedule; their
+		// re-check is the scanner's next run.
+		if _, err := ExpireDeploymentExceptions(ctx, db); err != nil && ctx.Err() == nil {
+			onError(fmt.Errorf("deployment exception expiry: %w", err))
 		}
 		select {
 		case <-ctx.Done():

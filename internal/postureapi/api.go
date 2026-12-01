@@ -91,6 +91,12 @@ var routes = []route{
 	{"GET", "/exports", (*API).listExports},
 	{"POST", "/exports", (*API).createExport},
 	{"GET", "/exports/{id}", (*API).getExport},
+	// F-014 T-16: preflight runs and deployment exceptions.
+	{"GET", "/preflight", (*API).preflight},
+	{"GET", "/deployment-exceptions", (*API).deploymentExceptions},
+	{"GET", "/deployment-exceptions/{id}", (*API).deploymentException},
+	{"POST", "/deployment-exceptions/{id}/renew", (*API).renewDeploymentException},
+	{"POST", "/deployment-exceptions/{id}/apply", (*API).applyDeploymentRenewal},
 }
 
 // Routes lists "METHOD /path" of every route (for the OpenAPI document).
