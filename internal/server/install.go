@@ -12,6 +12,13 @@ import (
 // (F-014 design D-OQ13).
 const InstallStateTTL = 10 * time.Second
 
+// SubjectInstallState is published (by the iam worker, from the outbox row
+// install.set_state queues) whenever the installation state changes (F-014
+// T-18a, D-OQ13): a service subscribed to it forgets the state it cached
+// (ForgetInstallState); the cache's TTL stays the fallback when a message is
+// missed.
+const SubjectInstallState = "iam.install.state_changed"
+
 // Installation states (F-014 design §5; install.installation.state).
 const (
 	StateInstalling      = "installing"
@@ -45,6 +52,14 @@ func (s *Server) UseInstallState(read func(context.Context) (string, error), ttl
 	if s.gate.now == nil {
 		s.gate.now = time.Now
 	}
+}
+
+// ForgetInstallState drops the cached installation state, so that the next
+// request reads it again (the NATS nudge, SubjectInstallState).
+func (s *Server) ForgetInstallState() {
+	s.gate.mu.Lock()
+	defer s.gate.mu.Unlock()
+	s.gate.state, s.gate.at = "", time.Time{}
 }
 
 // current is the state in force: the cached one while fresh, otherwise read

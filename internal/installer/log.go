@@ -30,17 +30,32 @@ const LogFormat = "fair.install-log.v1"
 type Entry struct {
 	Format string       `json:"format"`
 	Time   time.Time    `json:"time"`
-	Kind   string       `json:"kind"` // step or event
+	Kind   string       `json:"kind"` // step, event or fact
 	Step   Step         `json:"step,omitempty"`
 	State  State        `json:"state,omitempty"`
 	Event  *audit.Event `json:"event,omitempty"`
+	Fact   *Fact        `json:"fact,omitempty"`
 }
 
 // Entry kinds.
 const (
 	KindStep  = "step"
 	KindEvent = "event"
+	KindFact  = "fact"
 )
+
+// Fact is what a step established that a later step, or a resumed
+// install, needs again without running the step again (F-014 T-18a): the
+// verified release, a preflight run's record, the installation, what was
+// provisioned. Never a secret (checked as every line is). Facts before the
+// last install.removed event belong to a removed install.
+type Fact struct {
+	Name string          `json:"name"`
+	Data json.RawMessage `json:"data"`
+}
+
+// factName is a fact's name.
+var factName = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
 
 // operatorActor is the only actor install.submit_events accepts.
 var operatorActor = regexp.MustCompile(`^operator:\S`)
@@ -89,6 +104,18 @@ func (l *Log) Event(e audit.Event) (audit.Event, error) {
 		return e, err
 	}
 	return e, l.write(Entry{Kind: KindEvent, Event: &e})
+}
+
+// Fact records a fact (a JSON value) under name.
+func (l *Log) Fact(name string, v any) error {
+	if !factName.MatchString(name) {
+		return fmt.Errorf("installer: fact name %q", name)
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return l.write(Entry{Kind: KindFact, Fact: &Fact{Name: name, Data: b}})
 }
 
 // CheckEvent normalizes an installer event and checks it as
@@ -170,8 +197,10 @@ func ReadLog(r io.Reader) ([]Entry, error) {
 			return nil, fmt.Errorf("installer: install log line %d: format %q, not %s", n, en.Format, LogFormat)
 		}
 		switch {
-		case en.Kind == KindStep && validStep(en.Step) && validState(en.State) && en.Event == nil:
-		case en.Kind == KindEvent && en.Event != nil && en.Step == "" && en.State == "":
+		case en.Kind == KindStep && validStep(en.Step) && validState(en.State) && en.Event == nil && en.Fact == nil:
+		case en.Kind == KindEvent && en.Event != nil && en.Step == "" && en.State == "" && en.Fact == nil:
+		case en.Kind == KindFact && en.Fact != nil && factName.MatchString(en.Fact.Name) && len(en.Fact.Data) > 0 && en.Event == nil &&
+			en.Step == "" && en.State == "":
 		default:
 			return nil, fmt.Errorf("installer: install log line %d: not a step or an event", n)
 		}

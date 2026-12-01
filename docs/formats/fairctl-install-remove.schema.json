@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "fairctl-install-remove.schema.json",
+  "title": "fairctl install remove -output json",
+  "description": "F-014 T-18a (design §3.4, AC-12, AC-54): the steps of an unfinished install whose results were removed, in step order (removal ran in reverse); empty when no step had run. A refusal (an open installation) prints fairctl-error.schema.json instead.",
+  "type": "object",
+  "required": ["command", "ok", "removed"],
+  "additionalProperties": false,
+  "properties": {
+    "command": { "const": "install remove" },
+    "ok": { "const": true },
+    "removed": {
+      "type": "array",
+      "items": { "enum": ["verify", "decisions", "preflight", "credentials", "database", "provision", "chart", "record", "events", "report"] }
+    }
+  }
+}

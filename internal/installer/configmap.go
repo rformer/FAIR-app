@@ -80,6 +80,40 @@ func (r *Recorder) Set(ctx context.Context, step Step, state State) error {
 	return r.Sync(ctx)
 }
 
+// ConfigMapDeleter deletes a ConfigMap. A ConfigMaps that implements it lets
+// `fairctl install remove` delete the step ConfigMap it created (F-014
+// T-18a); otherwise the ConfigMap is left with every step pending.
+type ConfigMapDeleter interface {
+	DeleteConfigMap(ctx context.Context, namespace, name string) error
+}
+
+// Reset returns every step to pending once `fairctl install remove` has
+// removed what the steps created: in the log (the only move back to
+// pending), then the step ConfigMap is deleted.
+func (r *Recorder) Reset(ctx context.Context) error {
+	for _, s := range Steps() {
+		if r.Progress.state(s) == StatePending {
+			continue
+		}
+		if r.Log != nil {
+			if err := r.Log.Step(s, StatePending); err != nil {
+				return err
+			}
+		}
+		r.Progress[s] = StatePending
+	}
+	if r.Cluster == nil {
+		return nil
+	}
+	if d, ok := r.Cluster.(ConfigMapDeleter); ok {
+		if err := d.DeleteConfigMap(ctx, StepNamespace, StepConfigMap); err != nil {
+			return fmt.Errorf("installer: ConfigMap %s/%s: %w", StepNamespace, StepConfigMap, err)
+		}
+		return nil
+	}
+	return r.Sync(ctx)
+}
+
 // Sync writes the ConfigMap from the current progress.
 func (r *Recorder) Sync(ctx context.Context) error {
 	if r.Cluster == nil {

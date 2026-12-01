@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -42,14 +44,165 @@ var dialCluster = func(o kube.KubeconfigOptions) (scanner.Reader, error) {
 	return kube.New(cfg)
 }
 
+// failure is a command's failure: its exit code, error code and message.
+type failure struct {
+	exit      int
+	code, msg string
+	problems  []installer.Problem
+}
+
+func (f *failure) Error() string { return f.msg }
+
+func failed(exit int, code, msg string) *failure { return &failure{exit: exit, code: code, msg: msg} }
+
+// report prints a failure through out and returns its exit code.
+func report(out *installer.Output, name string, err error) int {
+	var f *failure
+	if errors.As(err, &f) {
+		return out.Fail(name, f.exit, f.code, f.msg, f.problems...)
+	}
+	return out.Fail(name, exitRefused, installer.CodeRefused, err.Error())
+}
+
+// verified is a release package that verified with the pinned key.
+type verified struct {
+	dir       string
+	manifest  *releasemanifest.Manifest
+	checks    *releasemanifest.Manifest // the manifest the checks compare with
+	chart     string                    // the chart archive's path
+	platforms *preflight.Platforms
+	// The digests the install records (install.begin_install).
+	manifestDigest, packageDigest string
+}
+
+func sha256File(p string) (string, error) {
+	b, err := os.ReadFile(p) // #nosec G304 -- a file of the verified package
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// verifyPackage verifies a package directory with the pinned key and reads
+// what the preflight and the install need (a release that does not verify
+// is on the hard floor, AC-19).
+func verifyPackage(pkg, keyFile string) (*verified, error) {
+	key, err := releaseverify.LoadPublicKey(keyFile)
+	if err != nil {
+		return nil, failed(exitUsage, installer.CodeUsage, "-key: "+err.Error())
+	}
+	if st, err := os.Stat(pkg); err != nil || !st.IsDir() {
+		return nil, failed(exitUsage, installer.CodeUsage, pkg+" is not a package directory")
+	}
+	vr := releaseverify.Verify(pkg, releaseverify.Options{Key: key, Package: true, Provenance: releaseverify.ReleasePolicy()})
+	if err := vr.Err(); err != nil {
+		return nil, failed(exitRefused, installer.CodeRefused, "the package does not verify: "+err.Error())
+	}
+	m, err := releasemanifest.Load(key, filepath.Join(pkg, releaseverify.ReleaseManifestFile))
+	if err != nil {
+		return nil, failed(exitRefused, installer.CodeRefused, "the release manifest: "+err.Error())
+	}
+	b, err := os.ReadFile(filepath.Join(pkg, releaseverify.PackageManifestFile)) // #nosec G304 -- the verified package
+	if err != nil {
+		return nil, failed(exitRefused, installer.CodeRefused, "the package manifest: "+err.Error())
+	}
+	pm, err := releaseverify.DecodePackageManifest(b)
+	if err != nil {
+		return nil, failed(exitRefused, installer.CodeRefused, "the package manifest: "+err.Error())
+	}
+	v := &verified{dir: pkg, manifest: m}
+	for _, f := range pm.Files {
+		if f.Path == preflight.PlatformsFile {
+			b, err := os.ReadFile(filepath.Join(pkg, preflight.PlatformsFile)) // #nosec G304 -- the verified package
+			if err != nil {
+				return nil, failed(exitRefused, installer.CodeRefused, err.Error())
+			}
+			if v.platforms, err = preflight.ParsePlatforms(b); err != nil {
+				return nil, failed(exitRefused, installer.CodeRefused, err.Error())
+			}
+		}
+		if path.Base(f.Path) == chartgate.ChartFile(m.Release) {
+			if v.chart != "" {
+				return nil, failed(exitRefused, installer.CodeRefused, "the package holds more than one chart")
+			}
+			v.chart = filepath.Join(pkg, filepath.FromSlash(f.Path))
+		}
+	}
+	if v.chart == "" {
+		return nil, failed(exitRefused, installer.CodeRefused, "the package holds no chart "+chartgate.ChartFile(m.Release))
+	}
+	if v.checks, err = preflight.PackageManifest(m, pm); err != nil {
+		return nil, failed(exitRefused, installer.CodeRefused, err.Error())
+	}
+	if v.manifestDigest, err = sha256File(filepath.Join(pkg, releaseverify.ReleaseManifestFile)); err != nil {
+		return nil, failed(exitRefused, installer.CodeRefused, err.Error())
+	}
+	sum := sha256.Sum256(b)
+	v.packageDigest = hex.EncodeToString(sum[:])
+	return v, nil
+}
+
+// kubeOptions are the kubeconfig flags' connection options.
+func kubeOptions(e *env, fs *flag.FlagSet) kube.KubeconfigOptions {
+	ko := kube.KubeconfigOptions{Context: fs.Lookup("context").Value.String(), UserAgent: "fairctl", Paths: kube.KubeconfigPaths(e.getenv)}
+	if p := fs.Lookup("kubeconfig").Value.String(); p != "" {
+		ko.Paths = []string{p}
+	}
+	return ko
+}
+
+// runPreflight renders the package's chart with the decisions' values and
+// runs every check over the cluster read through ko with the release
+// applied, read only (design §3.7).
+func runPreflight(ctx context.Context, d *installer.Decisions, v *verified, ko kube.KubeconfigOptions, purpose, mode string,
+	overrides []preflight.Override) (*preflight.Report, error) {
+	objs, err := preflight.RenderChart(v.chart, installer.ChartValues(d), false)
+	if errors.Is(err, preflight.ErrValues) {
+		return nil, failed(exitUsage, installer.CodeInvalidDecisions, "the decisions do not give the chart's values: "+err.Error())
+	} else if err != nil {
+		return nil, failed(exitRefused, installer.CodeRefused, err.Error())
+	}
+	live, err := dialCluster(ko)
+	if err != nil {
+		return nil, failed(exitUsage, installer.CodeUsage, "kubeconfig: "+err.Error())
+	}
+	s := preflight.ScannerSettings(objs)
+	// The cluster checks' view of the decisions (T-14) and the dependencies
+	// (T-15: read only too). No network probe here: the install-time probe
+	// pair comes with the provisioning (T-18b).
+	cl := preflight.ClusterOptions{Platforms: v.platforms, KeyStore: preflight.KeyStore{Kind: d.KeyStore.Kind, Address: d.KeyStore.Address,
+		Bundled: d.Dependencies.OpenBao.Bundled}}
+	if d.KeyStore.CAFile != "" {
+		if cl.KeyStore.CA, err = os.ReadFile(d.Path(d.KeyStore.CAFile)); err != nil { // #nosec G304 G703 -- the operator's decisions name the file
+			return nil, failed(exitUsage, installer.CodeUsage, "key_store.ca_file: "+err.Error())
+		}
+	}
+	if a := d.Attestations.SecretsEncryption; a != nil {
+		cl.SecretsEncryption = a.Reason
+	}
+	ctx, cancel := context.WithTimeout(ctx, preflightTimeout)
+	defer cancel()
+	rep, err := preflight.Run(ctx, preflight.Options{Live: live, Objects: objs, Scope: s.Scope,
+		Config:  checks.Config{Manifest: v.checks, PSADefault: s.PSADefault, IngressEndpoints: s.IngressEndpoints},
+		Release: v.manifest.Release, Purpose: purpose, Mode: mode, Profile: d.Profile, Overrides: overrides, Cluster: cl,
+		Dependencies: preflight.DependenciesFrom(d)})
+	if errors.Is(err, preflight.ErrUnreachable) {
+		return nil, failed(installer.ExitUnreachable, installer.CodeUnreachable, err.Error())
+	} else if err != nil {
+		return nil, failed(exitUsage, installer.CodeUsage, err.Error())
+	}
+	return rep, nil
+}
+
 // preflightCmd runs the preflight alone (T-13; AC-15, AC-18, AC-21; design
 // §3.7): it verifies the package with the pinned key, renders its chart
 // with the decisions' values, and runs every check over the cluster read
 // through the administrator's kubeconfig with the release applied, read
 // only and installing nothing. Exit 0 passed (overrides included), 1
 // refused, 2 usage or invalid input, 4 the cluster unreachable. Overrides
-// come from the decisions; their recording as deployment exceptions is
-// install's (T-16, T-18).
+// come from the decisions; fairctl install records them as deployment
+// exceptions (T-16, T-18a).
 func preflightCmd(e *env, args []string) int {
 	const name = "preflight"
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
@@ -89,101 +242,17 @@ func preflightCmd(e *env, args []string) int {
 	default:
 		return out.Fail(name, exitUsage, installer.CodeUsage, "-mode must be saas")
 	}
-	key, err := releaseverify.LoadPublicKey(*keyFile)
+	v, err := verifyPackage(pkg, *keyFile)
 	if err != nil {
-		return out.Fail(name, exitUsage, installer.CodeUsage, "-key: "+err.Error())
+		return report(out, name, err)
 	}
-	if st, err := os.Stat(pkg); err != nil || !st.IsDir() {
-		return out.Fail(name, exitUsage, installer.CodeUsage, pkg+" is not a package directory")
-	}
-
-	// The release: verified before anything reads the cluster (a release
-	// that does not verify is on the hard floor, AC-19).
-	vr := releaseverify.Verify(pkg, releaseverify.Options{Key: key, Package: true, Provenance: releaseverify.ReleasePolicy()})
-	if err := vr.Err(); err != nil {
-		return out.Fail(name, exitRefused, installer.CodeRefused, "the package does not verify: "+err.Error())
-	}
-	m, err := releasemanifest.Load(key, filepath.Join(pkg, releaseverify.ReleaseManifestFile))
-	if err != nil {
-		return out.Fail(name, exitRefused, installer.CodeRefused, "the release manifest: "+err.Error())
-	}
-	b, err := os.ReadFile(filepath.Join(pkg, releaseverify.PackageManifestFile)) // #nosec G304 -- the verified package
-	if err != nil {
-		return out.Fail(name, exitRefused, installer.CodeRefused, "the package manifest: "+err.Error())
-	}
-	pm, err := releaseverify.DecodePackageManifest(b)
-	if err != nil {
-		return out.Fail(name, exitRefused, installer.CodeRefused, "the package manifest: "+err.Error())
-	}
-	var chart string
-	var platforms *preflight.Platforms
-	for _, f := range pm.Files {
-		if f.Path == preflight.PlatformsFile {
-			b, err := os.ReadFile(filepath.Join(pkg, preflight.PlatformsFile)) // #nosec G304 -- the verified package
-			if err != nil {
-				return out.Fail(name, exitRefused, installer.CodeRefused, err.Error())
-			}
-			if platforms, err = preflight.ParsePlatforms(b); err != nil {
-				return out.Fail(name, exitRefused, installer.CodeRefused, err.Error())
-			}
-		}
-		if path.Base(f.Path) == chartgate.ChartFile(m.Release) {
-			if chart != "" {
-				return out.Fail(name, exitRefused, installer.CodeRefused, "the package holds more than one chart")
-			}
-			chart = filepath.Join(pkg, filepath.FromSlash(f.Path))
-		}
-	}
-	if chart == "" {
-		return out.Fail(name, exitRefused, installer.CodeRefused, "the package holds no chart "+chartgate.ChartFile(m.Release))
-	}
-	manifest, err := preflight.PackageManifest(m, pm)
-	if err != nil {
-		return out.Fail(name, exitRefused, installer.CodeRefused, err.Error())
-	}
-	objs, err := preflight.RenderChart(chart, installer.ChartValues(d), false)
-	if errors.Is(err, preflight.ErrValues) {
-		return out.Fail(name, exitUsage, installer.CodeInvalidDecisions, "the decisions do not give the chart's values: "+err.Error())
-	} else if err != nil {
-		return out.Fail(name, exitRefused, installer.CodeRefused, err.Error())
-	}
-
-	ko := kube.KubeconfigOptions{Context: fs.Lookup("context").Value.String(), UserAgent: "fairctl", Paths: kube.KubeconfigPaths(e.getenv)}
-	if p := fs.Lookup("kubeconfig").Value.String(); p != "" {
-		ko.Paths = []string{p}
-	}
-	live, err := dialCluster(ko)
-	if err != nil {
-		return out.Fail(name, exitUsage, installer.CodeUsage, "kubeconfig: "+err.Error())
-	}
-	s := preflight.ScannerSettings(objs)
 	var overrides []preflight.Override
 	for _, ov := range d.Overrides {
 		overrides = append(overrides, preflight.Override{Check: ov.Check, Subject: ov.Subject, Reason: ov.Reason})
 	}
-	// The cluster checks' view of the decisions (T-14) and the dependencies
-	// (T-15: read only too). The preflight alone is read only: no network
-	// probe.
-	cl := preflight.ClusterOptions{Platforms: platforms, KeyStore: preflight.KeyStore{Kind: d.KeyStore.Kind, Address: d.KeyStore.Address,
-		Bundled: d.Dependencies.OpenBao.Bundled}}
-	if d.KeyStore.CAFile != "" {
-		if cl.KeyStore.CA, err = os.ReadFile(d.Path(d.KeyStore.CAFile)); err != nil { // #nosec G304 G703 -- the operator's decisions name the file
-			return out.Fail(name, exitUsage, installer.CodeUsage, "key_store.ca_file: "+err.Error())
-		}
-	}
-	if a := d.Attestations.SecretsEncryption; a != nil {
-		cl.SecretsEncryption = a.Reason
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), preflightTimeout)
-	defer cancel()
-	rep, err := preflight.Run(ctx, preflight.Options{Live: live, Objects: objs, Scope: s.Scope,
-		Config:  checks.Config{Manifest: manifest, PSADefault: s.PSADefault, IngressEndpoints: s.IngressEndpoints},
-		Release: m.Release, Purpose: preflight.PurposeCheck, Mode: *mode, Profile: d.Profile, Overrides: overrides, Cluster: cl,
-		Dependencies: preflight.DependenciesFrom(d)})
-	if errors.Is(err, preflight.ErrUnreachable) {
-		return out.Fail(name, installer.ExitUnreachable, installer.CodeUnreachable, err.Error())
-	} else if err != nil {
-		return out.Fail(name, exitUsage, installer.CodeUsage, err.Error())
+	rep, err := runPreflight(context.Background(), d, v, kubeOptions(e, fs), preflight.PurposeCheck, *mode, overrides)
+	if err != nil {
+		return report(out, name, err)
 	}
 	id, err := preflight.NewRunID()
 	if err != nil {

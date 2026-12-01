@@ -11,7 +11,9 @@
 // key that signs login tickets for the gateway). `iam migrate`
 // applies the embedded schema migrations and release catalog (T-02b);
 // `iam worker` runs the scope worker (T-08); `iam keys` creates, rotates and
-// checks the installation's keys (T-41, docs/install/keys.md). Domain modules
+// checks the installation's keys (T-41, docs/install/keys.md); `iam bootstrap
+// idp|admin` records the first IdP and Platform Admin at install (F-014
+// T-18a, D-OQ8; bootstrap.go). Domain modules
 // (authn, scim, directory, org, access, approvals, reviews) arrive in Phases 1–4.
 package main
 
@@ -57,6 +59,8 @@ func main() {
 			os.Exit(runBreakglass(os.Args[2:]))
 		case "keys":
 			os.Exit(runKeys(os.Args[2:]))
+		case "bootstrap":
+			os.Exit(runBootstrap(os.Args[2:]))
 		}
 	}
 	if err := run(); err != nil {

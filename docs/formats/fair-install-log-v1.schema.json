@@ -2,16 +2,25 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "fair-install-log-v1.schema.json",
   "title": "fair.install-log.v1: one line of fair-install.log",
-  "description": "F-014 T-12 (design §3.4): each line of fairctl's local install log is one JSON object: a step's new state, or an event for the audit trail in the shape install.submit_events accepts. internal/installer.Entry is the authority; see fair-install-log-v1.md.",
+  "description": "F-014 T-12 (design §3.4): each line of fairctl's local install log is one JSON object: a step's new state, an event for the audit trail in the shape install.submit_events accepts, or a fact a later step or a resumed install needs (F-014 T-18a). internal/installer.Entry is the authority; see fair-install-log-v1.md.",
   "type": "object",
   "required": ["format", "time", "kind"],
   "additionalProperties": false,
   "properties": {
     "format": { "const": "fair.install-log.v1" },
     "time": { "type": "string", "format": "date-time" },
-    "kind": { "enum": ["step", "event"] },
+    "kind": { "enum": ["step", "event", "fact"] },
     "step": { "enum": ["verify", "decisions", "preflight", "credentials", "database", "provision", "chart", "record", "events", "report"] },
     "state": { "enum": ["pending", "running", "done", "failed"] },
+    "fact": {
+      "type": "object",
+      "required": ["name", "data"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "enum": ["release", "decisions", "preflight", "installation", "deployment_exceptions", "provisioned"] },
+        "data": {}
+      }
+    },
     "event": {
       "type": "object",
       "required": ["id", "time", "type", "severity", "actor"],
@@ -28,7 +37,8 @@
     }
   },
   "oneOf": [
-    { "properties": { "kind": { "const": "step" } }, "required": ["step", "state"], "not": { "required": ["event"] } },
-    { "properties": { "kind": { "const": "event" } }, "required": ["event"], "not": { "anyOf": [{ "required": ["step"] }, { "required": ["state"] }] } }
+    { "properties": { "kind": { "const": "step" } }, "required": ["step", "state"], "not": { "anyOf": [{ "required": ["event"] }, { "required": ["fact"] }] } },
+    { "properties": { "kind": { "const": "event" } }, "required": ["event"], "not": { "anyOf": [{ "required": ["step"] }, { "required": ["state"] }, { "required": ["fact"] }] } },
+    { "properties": { "kind": { "const": "fact" } }, "required": ["fact"], "not": { "anyOf": [{ "required": ["step"] }, { "required": ["state"] }, { "required": ["event"] }] } }
   ]
 }

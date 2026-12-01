@@ -66,16 +66,9 @@ func init() {
 		planned("registry load", "-package DIR -registry HOST[/PATH]", "load the package's images into a private registry",
 			spec{required: []string{"package", "registry"}, flags: pkgFlag, more: registryFlag}),
 		{"preflight", "-decisions FILE -package DIR -key FILE [-mode saas] [-in-cluster]", "check the cluster read-only against the release, installing nothing", preflightCmd},
-		planned("install", "-package DIR (-decisions FILE | -interactive) [-override CHECK:SUBJECT=REASON] [-resume]", "install the platform",
-			spec{required: []string{"package"}, oneOf: []string{"decisions", "interactive"}, flags: clusterFlags, more: func(fs *flag.FlagSet) {
-				decisionsFlag(fs)
-				pkgFlag(fs)
-				fs.Bool("interactive", false, "ask for each decision")
-				fs.Var(&multi{}, "override", "proceed past a failed check: CHECK:SUBJECT=REASON (repeatable; never the hard floor)")
-				fs.Bool("resume", false, "continue from the first step not done")
-				fs.String("log", installer.LogFile, "the install log")
-			}}),
-		planned("install remove", "", "remove what an unfinished install created", spec{flags: clusterFlags}),
+		{"install", "-package DIR -key FILE (-decisions FILE | -interactive) [-override CHECK:SUBJECT=REASON] [-resume] [-log FILE]",
+			"install the platform", installCmd},
+		{"install remove", "[-decisions FILE] [-log FILE]", "remove what an unfinished install created", installRemoveCmd},
 		planned("status", "", "show the installation's state and steps", spec{flags: clusterFlags}),
 		planned("report", "", "print the install report", spec{flags: clusterFlags}),
 		planned("license install", "FILE", "install a licence file", spec{flags: clusterFlags, args: 1}),

@@ -39,6 +39,9 @@ var Subjects = []string{
 	"iam.session.revoked",  // F-001 T-13: a session ended early
 	"iam.user.deactivated", // F-001 T-22: a user stopped being active
 	"iam.breakglass.login", // F-001 T-34: a break-glass account signed in (AC-43)
+	// F-014 T-18a: the installation state changed (install.set_state;
+	// server.SubjectInstallState, D-OQ13).
+	"iam.install.state_changed",
 }
 
 // RiverSchema holds River's tables (migrations 0007, 0008).

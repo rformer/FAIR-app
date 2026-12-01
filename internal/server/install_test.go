@@ -75,6 +75,20 @@ func TestInstallGate(t *testing.T) {
 		t.Errorf("after the TTL: %d", code)
 	}
 
+	// F-014 T-18a: the NATS nudge (SubjectInstallState) drops the cached
+	// state, so a change is seen within the TTL.
+	state = "open"
+	s.ForgetInstallState()
+	if code, _ := call("GET", "/api/v1/x"); code != 204 {
+		t.Errorf("after the nudge: %d", code)
+	}
+	n = reads
+	state = "closed"
+	s.ForgetInstallState()
+	if code, _ := call("GET", "/api/v1/x"); code != 503 || reads != n+1 {
+		t.Errorf("a nudge within the TTL: %d, %d reads", code, reads-n)
+	}
+
 	// A failed read keeps a recent state, then fails closed.
 	state, readErr = "open", nil
 	tick()

@@ -70,6 +70,22 @@ func currentDigest() (string, error) {
 // need a reason. Audited inside the transaction (declines and revocations
 // high). Returns the previous state.
 func (k K8sAccess) Decide(ctx context.Context, state, reason, actor string) (string, error) {
+	var prev string
+	err := pgx.BeginFunc(ctx, k.DB, func(tx pgx.Tx) error {
+		var err error
+		prev, err = DecideK8sAccessTx(ctx, tx, k.Audit, state, reason, actor)
+		return err
+	})
+	return prev, mapErr(err)
+}
+
+// CurrentAccessDigest is this release's permission manifest digest (the
+// one an installer's grant must name, F-014 T-18a).
+func CurrentAccessDigest() (string, error) { return currentDigest() }
+
+// DecideK8sAccessTx is Decide inside the caller's transaction (fairctl
+// install records the decision as fair_owner, F-014 T-18a).
+func DecideK8sAccessTx(ctx context.Context, tx pgx.Tx, em audit.Emitter, state, reason, actor string) (string, error) {
 	digest, err := currentDigest()
 	if err != nil {
 		return "", err
@@ -78,21 +94,24 @@ func (k K8sAccess) Decide(ctx context.Context, state, reason, actor string) (str
 		actor = InstallerActor
 	}
 	var prev string
-	err = pgx.BeginFunc(ctx, k.DB, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, "SELECT posture.decide_k8s_access($1, $2, $3, $4)", state, nullable(reason), digest, actor).Scan(&prev); err != nil {
-			return err
-		}
-		sev := audit.SeverityInfo
-		switch state {
-		case AccessDeclined, AccessRevoked:
-			sev = audit.SeverityHigh
-		case AccessRequested:
-			sev = audit.SeverityLow
-		}
-		return k.Audit.Emit(audit.WithTx(ctx, tx), audit.Event{Type: "posture.k8s_access_" + state, Severity: sev, Actor: actor, Target: "posture:k8s-access",
-			Reason: reason, Attributes: map[string]string{"previous": prev, "state": state, "permissions_digest": digest}})
-	})
-	return prev, mapErr(err)
+	if err := tx.QueryRow(ctx, "SELECT posture.decide_k8s_access($1, $2, $3, $4)", state, nullable(reason), digest, actor).Scan(&prev); err != nil {
+		return "", err
+	}
+	sev := audit.SeverityInfo
+	switch state {
+	case AccessDeclined, AccessRevoked:
+		sev = audit.SeverityHigh
+	case AccessRequested:
+		sev = audit.SeverityLow
+	}
+	return prev, em.Emit(audit.WithTx(ctx, tx), audit.Event{Type: "posture.k8s_access_" + state, Severity: sev, Actor: actor, Target: "posture:k8s-access",
+		Reason: reason, Attributes: map[string]string{"previous": prev, "state": state, "permissions_digest": digest}})
+}
+
+// AccessStatusOf reads the consent state through db (a pool as
+// app_posture, or a transaction as fair_owner).
+func AccessStatusOf(ctx context.Context, db Reader) (AccessStatus, error) {
+	return accessStatus(ctx, db)
 }
 
 // Acknowledge grants requested access as p (settings.change at the root)

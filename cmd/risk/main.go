@@ -509,6 +509,10 @@ func run() error {
 				return err
 			}
 			defer nc.Close()
+			// F-014 T-18a (D-OQ13): an installation state change is seen at once.
+			if _, err := nc.Subscribe(server.SubjectInstallState, func([]byte) { srv.ForgetInstallState() }); err != nil {
+				return fmt.Errorf("nats: %w", err)
+			}
 			if _, err := nc.Subscribe(authz.SubjectScopeChanged, func(data []byte) {
 				if err := grants.HandleScopeChanged(data); err != nil {
 					logger.Warn("scope change event", "error", err.Error())

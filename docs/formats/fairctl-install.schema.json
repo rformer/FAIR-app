@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "fairctl-install.schema.json",
+  "title": "fairctl install -output json: a completed install",
+  "description": "F-014 T-18a (design §3.4, AC-13, AC-54): the one JSON document fairctl install prints when every step is done: the steps' states and the install report (fair-install-report-v1.schema.json). A failed, refused or interrupted install prints fairctl-error.schema.json instead, its message naming the steps done.",
+  "type": "object",
+  "required": ["command", "ok", "steps", "report"],
+  "additionalProperties": false,
+  "properties": {
+    "command": { "const": "install" },
+    "ok": { "const": true },
+    "steps": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "verify": { "const": "done" }, "decisions": { "const": "done" }, "preflight": { "const": "done" }, "credentials": { "const": "done" },
+        "database": { "const": "done" }, "provision": { "const": "done" }, "chart": { "const": "done" }, "record": { "const": "done" },
+        "events": { "const": "done" }, "report": { "const": "done" }
+      }
+    },
+    "report": { "type": "object", "description": "fair.install-report.v1" }
+  }
+}

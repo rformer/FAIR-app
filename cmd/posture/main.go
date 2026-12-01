@@ -46,6 +46,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -370,12 +371,21 @@ func run() error {
 		NetworkBinding: func(bu string) (string, error) { return sc.Enum(settings.KeySessionNetworkBinding, bu) },
 		// Restricted BUs need a recent sign-in (F-015 T-24b, AC-33): 401 step_up.
 		ReauthMaxAge: sc.ReauthMaxAge})
+	// The server, once built, for the installation-state nudge (F-014 T-18a).
+	var served atomic.Pointer[server.Server]
 	if url := os.Getenv("FAIR_NATS_URL"); url != "" {
 		nc, err := natspub.Connect(ctx, natspub.Options{Env: cfg.Env, URL: url, CredsFile: os.Getenv("FAIR_NATS_CREDS_FILE"), Name: "fair-posture"})
 		if err != nil {
 			return err
 		}
 		defer nc.Close()
+		if _, err := nc.Subscribe(server.SubjectInstallState, func([]byte) {
+			if s := served.Load(); s != nil {
+				s.ForgetInstallState()
+			}
+		}); err != nil {
+			return fmt.Errorf("nats: %w", err)
+		}
 		if _, err := nc.Subscribe(settings.SubjectHeartbeat, func(data []byte) {
 			if err := posture.RecordHeartbeat(ctx, pool, data); err != nil && ctx.Err() == nil {
 				logger.Warn("settings heartbeat", "error", err.Error())
@@ -446,6 +456,7 @@ func run() error {
 		Logger:      logger,
 	})
 	srv.UseInstallState(install.StateReader(pool), server.InstallStateTTL) // F-014 T-05 (D-OQ13)
+	served.Store(srv)
 	// OSCAL exports are signed with the installation's key (T-35).
 	var exportKey *ecdsa.PrivateKey
 	if f := os.Getenv("FAIR_EXPORT_SIGNING_KEY_FILE"); f != "" {

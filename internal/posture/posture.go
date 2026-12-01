@@ -35,27 +35,36 @@ type Seeded struct {
 // version. The audit event is emitted inside the transaction: if it cannot
 // be recorded, nothing is seeded (audit failures fail closed, ADR-006).
 func Seed(ctx context.Context, pool *pgxpool.Pool, em audit.Emitter, actor, profile, version string) (Seeded, error) {
+	var s Seeded
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		s, err = SeedTx(ctx, tx, em, actor, profile, version)
+		return err
+	})
+	return s, err
+}
+
+// SeedTx is Seed inside the caller's transaction (fairctl install records
+// the seed as fair_owner on a migrator connection, F-014 T-18a).
+func SeedTx(ctx context.Context, tx pgx.Tx, em audit.Emitter, actor, profile, version string) (Seeded, error) {
 	s := Seeded{Profile: profile}
 	var v *string
 	if version != "" {
 		v = &version
 	}
-	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, "SELECT seeded_version, package_digest, settings FROM posture.seed($1, $2)", profile, v).
-			Scan(&s.Version, &s.Digest, &s.Settings); err != nil {
-			return fmt.Errorf("seed: %w", err)
-		}
-		return em.Emit(audit.WithTx(ctx, tx), audit.Event{
-			Type:     "posture.seeded",
-			Severity: audit.SeverityHigh,
-			Actor:    actor,
-			Target:   "profile:" + s.Profile + "@" + s.Version,
-			Attributes: map[string]string{
-				"profile": s.Profile, "version": s.Version, "package_digest": s.Digest, "settings": strconv.Itoa(s.Settings),
-			},
-		})
+	if err := tx.QueryRow(ctx, "SELECT seeded_version, package_digest, settings FROM posture.seed($1, $2)", profile, v).
+		Scan(&s.Version, &s.Digest, &s.Settings); err != nil {
+		return s, fmt.Errorf("seed: %w", err)
+	}
+	return s, em.Emit(audit.WithTx(ctx, tx), audit.Event{
+		Type:     "posture.seeded",
+		Severity: audit.SeverityHigh,
+		Actor:    actor,
+		Target:   "profile:" + s.Profile + "@" + s.Version,
+		Attributes: map[string]string{
+			"profile": s.Profile, "version": s.Version, "package_digest": s.Digest, "settings": strconv.Itoa(s.Settings),
+		},
 	})
-	return s, err
 }
 
 // Imported is one package's import outcome: "imported" or "unchanged".

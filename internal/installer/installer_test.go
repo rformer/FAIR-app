@@ -306,6 +306,16 @@ func TestInstallLogAndConfigMap(t *testing.T) {
 	if err := l.Step(StepDecisions, State("hunter2")); err == nil {
 		t.Error("an unknown state was logged")
 	}
+	// T-18a: facts, never secret, under known names.
+	if err := l.Fact("release", map[string]string{"release": "v1.2.3"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Fact("release", map[string]string{"token": "Bearer abcdefghijklmnopqrstuvwxyz0123"}); err == nil {
+		t.Error("a secret-looking fact was logged")
+	}
+	if err := l.Fact("Bad Name", 1); err == nil {
+		t.Error("a fact with a bad name was logged")
+	}
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +329,7 @@ func TestInstallLogAndConfigMap(t *testing.T) {
 	}
 	s := logSchema(t)
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) != 4 {
+	if len(lines) != 5 {
 		t.Fatalf("%d lines:\n%s", len(lines), raw)
 	}
 	for _, line := range lines {
@@ -334,7 +344,7 @@ func TestInstallLogAndConfigMap(t *testing.T) {
 	// An interrupted write leaves a torn last line: ignored.
 	torn := append(append([]byte{}, raw...), []byte(`{"format":"fair.install-log.v1","time":"2026-`)...)
 	entries, err := ReadLog(bytes.NewReader(torn))
-	if err != nil || len(entries) != 4 {
+	if err != nil || len(entries) != 5 || entries[4].Kind != KindFact || entries[4].Fact.Name != "release" {
 		t.Fatalf("%d %v", len(entries), err)
 	}
 	if _, err := ReadLog(strings.NewReader("{\"format\":\"other\"}\n" + string(raw))); err == nil {
