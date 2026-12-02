@@ -59,12 +59,12 @@ type Workflow struct {
 
 // Job is one job.
 type Job struct {
-	If       string `yaml:"if"`
-	Uses     string `yaml:"uses"` // a reusable workflow
+	If   string `yaml:"if"`
+	Uses string `yaml:"uses"` // a reusable workflow
 	// ContinueOnError marks a job that runs but is not required (F-014
 	// T-18c: install-kind until T-18d makes it pass).
 	ContinueOnError bool `yaml:"continue-on-error"`
-	Strategy struct {
+	Strategy        struct {
 		Matrix map[string]any `yaml:"matrix"`
 	} `yaml:"strategy"`
 }
