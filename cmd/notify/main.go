@@ -26,7 +26,8 @@
 //	FAIR_NOTIFY_CLUSTER_CIDRS   the cluster's pod and service ranges, never a
 //	                            destination; required in production
 //	FAIR_NOTIFY_SMTP_DIR        where the SMTP relay's password files are
-//	                            (default /keys/smtp)
+//	                            (default /secrets/smtp; never under /keys, which the
+//	                            OpenBao agent mounts read-only)
 //	POD_NAME                    this replica's name, in leader logs
 package main
 
@@ -116,7 +117,7 @@ func run() error {
 	}
 	smtpDir := os.Getenv("FAIR_NOTIFY_SMTP_DIR")
 	if smtpDir == "" {
-		smtpDir = "/keys/smtp"
+		smtpDir = "/secrets/smtp"
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

@@ -64,6 +64,9 @@ spec:
             # production: drift detection, F-015 T-25).
             - { name: FAIR_NATS_URL, value: tls://nats.fair-platform:4222 }
             - { name: FAIR_NATS_CREDS_FILE, value: /secrets/nats/posture.creds }
+            # The NATS server's CA: the installation CA for the bundled NATS,
+            # or the brought server's, delivered with the credentials.
+            - { name: FAIR_NATS_CA_FILE, value: /secrets/nats/ca.crt }
             # Signs OSCAL exports (F-015 T-35; `posture export-key` at install).
             - { name: FAIR_EXPORT_SIGNING_KEY_FILE, value: /secrets/export/export-signing.pem }
             # The scanner channel (F-015 T-27): posture's certificate, and the CA

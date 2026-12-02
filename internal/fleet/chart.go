@@ -119,6 +119,10 @@ var ChartEnv = map[string]string{
 	"FAIR_REPORT_STORE_ENDPOINT": "stores.report.endpoint",
 	"FAIR_REPORT_STORE_REGION":   "stores.report.region",
 	"FAIR_AUDIT_STORAGE_QUOTA":   "audit.storageQuota",
+	// The stores' CA files (F-014 T-18d): the reference's path, or "" for
+	// a brought store the system roots verify.
+	"FAIR_AUDIT_STORE_CA_FILE":  "stores.audit.caFile",
+	"FAIR_REPORT_STORE_CA_FILE": "stores.report.caFile",
 }
 
 // DatabaseHeadroomGiB is what the bundled database's volume holds beyond
@@ -166,6 +170,7 @@ const (
 	kindReplicas = "replicas"
 	kindOptHost  = "optional-host" // a host, or "" while its dependency is not bundled
 	kindNetworks = "private-cidrs" // private IPv4 ranges
+	kindCAFile   = "ca-file"       // a CA file under /secrets, or "" for the system roots
 )
 
 const (
@@ -189,6 +194,7 @@ var valueSchemas = map[string]map[string]any{
 	kindKeyStore: {"type": "string", "enum": []any{KeyStoreSecrets, KeyStoreOpenBao}},
 	kindSwitch:   {"type": "boolean"},
 	kindReplicas: {"type": "integer", "minimum": 2, "maximum": 20},
+	kindCAFile:   {"type": "string", "maxLength": 128, "pattern": `^(/secrets/[a-z0-9-]+/ca\.crt)?$`},
 	kindNetworks: {"type": "array", "maxItems": 32, "uniqueItems": true, "items": map[string]any{"type": "string", "pattern": privateCIDRPattern}},
 }
 
@@ -220,6 +226,8 @@ var staticValues = []chartValue{
 	{"stores.report.bucket", kindBucket, "The report store's bucket (versioned).", ""},
 	{"stores.report.endpoint", kindHostPort, "The report store's S3 endpoint, host:port (TLS).", ""},
 	{"stores.report.region", kindRegion, "The report store's region.", nil},
+	{"stores.audit.caFile", kindCAFile, "The audit store's CA file, delivered with its credentials (the installation CA for the bundled store); empty for a store the system roots verify.", nil},
+	{"stores.report.caFile", kindCAFile, "The report store's CA file, delivered with its credentials (the installation CA for the bundled store); empty for a store the system roots verify.", nil},
 	{"audit.storageQuota", kindSize, "Storage the audit trail may use in the database (FAIR_AUDIT_STORAGE_QUOTA; sizing guide).", nil},
 	{"scanner.enabled", kindSwitch, "Run posture-scanner: only when the administrator granted it Kubernetes access (consent, F-015 T-30).", true},
 	{"fipsProbe.enabled", kindSwitch, "Run fips-probe on every node (node FIPS evidence by probe; off when nodes are attested by label).", true},

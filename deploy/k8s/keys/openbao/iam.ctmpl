@@ -8,4 +8,6 @@
 {{- with secret "secret/data/fair/iam/login-ticket" }}{{ range $name, $value := .Data.data }}{{ if regexMatch "^[A-Za-z0-9_-][A-Za-z0-9_.-]*$" $name }}{{ writeToFile (printf "/keys/login-ticket/%s" $name) "65532" "65532" "0640" $value }}{{ end }}{{ end }}{{ end }}
 {{- with secret "secret/data/fair/iam/secrets" }}{{ range $name, $value := .Data.data }}{{ if regexMatch "^[A-Za-z0-9_-][A-Za-z0-9_.-]*$" $name }}{{ writeToFile (printf "/keys/secrets/%s" $name) "65532" "65532" "0640" $value }}{{ end }}{{ end }}{{ end }}
 {{- with secret "secret/data/fair/platform/iam-tls" }}{{ range $name, $value := .Data.data }}{{ if regexMatch "^[A-Za-z0-9_-][A-Za-z0-9_.-]*$" $name }}{{ writeToFile (printf "/render/tls/%s" $name) "65532" "65532" "0640" $value }}{{ end }}{{ end }}{{ end }}
+{{- with secret "secret/data/fair/platform/iam-db-app" }}{{ range $name, $value := .Data.data }}{{ if regexMatch "^[A-Za-z0-9_-][A-Za-z0-9_.-]*$" $name }}{{ writeToFile (printf "/render/db/%s" $name) "65532" "65532" "0640" $value }}{{ end }}{{ end }}{{ end }}
+{{- with secret "secret/data/fair/platform/db-ca" }}{{ range $name, $value := .Data.data }}{{ if regexMatch "^[A-Za-z0-9_-][A-Za-z0-9_.-]*$" $name }}{{ writeToFile (printf "/render/db-ca/%s" $name) "65532" "65532" "0640" $value }}{{ end }}{{ end }}{{ end }}
 rendered

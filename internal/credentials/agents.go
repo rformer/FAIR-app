@@ -56,7 +56,7 @@ var Agents = []Agent{
 	{Config: "gateway", Workload: "Deployment/gateway", Role: "gateway", ServiceAccount: "gateway", KeysService: keys.Gateway,
 		Platform: []PlatformVolume{{"tls", "gateway-tls"}, {"db", "gateway-db-app"}, {"db-ca", "db-ca"}}},
 	{Config: "iam", Workload: "Deployment/iam", Role: "iam", ServiceAccount: "iam", KeysService: keys.IAM,
-		Platform: []PlatformVolume{{"tls", "iam-tls"}}},
+		Platform: []PlatformVolume{{"tls", "iam-tls"}, {"db", "iam-db-app"}, {"db-ca", "db-ca"}}},
 	{Config: "iam-worker", Workload: "Deployment/iam-worker", Role: "iam", ServiceAccount: "iam",
 		Platform: []PlatformVolume{{"db", "iam-db-app"}, {"nats", "iam-worker-nats"}, {"db-ca", "db-ca"}}},
 	{Config: "iam-migrate", Workload: "Job/iam-migrate", Role: MigratorRole, ServiceAccount: MigratorRole,

@@ -75,6 +75,12 @@ func ChartValues(d *Decisions) map[string]any {
 		if st.Region != "" {
 			set("stores."+name+".region", st.Region)
 		}
+		// The store's CA comes with its credentials (the installation CA for
+		// the bundled store, the brought store's ca_file); a brought store
+		// without one is verified by the system roots (F-014 T-18d).
+		if !st.Bundled && st.CAFile == "" {
+			set("stores."+name+".caFile", "")
+		}
 	}
 	if q := d.Sizes.AuditStorageQuota; q != "" {
 		set("audit.storageQuota", q+"B") // 500Gi -> 500GiB

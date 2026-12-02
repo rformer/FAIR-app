@@ -24,7 +24,7 @@ import (
 //
 // Environment: FAIR_ENV (default production), FAIR_REQUIRE_FIPS,
 // FAIR_DB_PASSWORD_FILE (app_rw), the libpq connection variables,
-// FAIR_NATS_URL and optional FAIR_NATS_CREDS_FILE.
+// FAIR_NATS_URL and optional FAIR_NATS_CREDS_FILE and FAIR_NATS_CA_FILE.
 func runWorker() int {
 	logger := slog.New(telemetry.Logs(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))).
 		With("service", "iam", "command", "worker", "version", version)
@@ -69,7 +69,7 @@ func worker(logger *slog.Logger) error {
 	defer pool.Close()
 
 	pub, err := natspub.Connect(ctx, natspub.Options{
-		Env: env, URL: os.Getenv("FAIR_NATS_URL"), CredsFile: os.Getenv("FAIR_NATS_CREDS_FILE"),
+		Env: env, URL: os.Getenv("FAIR_NATS_URL"), CredsFile: os.Getenv("FAIR_NATS_CREDS_FILE"), CAFile: os.Getenv("FAIR_NATS_CA_FILE"),
 		Name: "fair-scope-worker", Subjects: scope.Subjects,
 	})
 	if err != nil {

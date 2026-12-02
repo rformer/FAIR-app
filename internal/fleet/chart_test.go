@@ -609,7 +609,7 @@ var allowedDiffs = []*regexp.Regexp{
 	regexp.MustCompile(`^Deployment/[^|]+\|\.spec\.replicas$`),
 	regexp.MustCompile(`^(Deployment|DaemonSet|Job|StatefulSet)/[^|]+\|\.spec\.template\.spec\.(containers|initContainers)\[name=[^\]]+\]\.image$`),
 	regexp.MustCompile(`^Cluster/[^|]+\|\.spec\.imageName$`),
-	regexp.MustCompile(`^(Deployment|DaemonSet|Job)/[^|]+\|\.spec\.template\.spec\.containers\[name=[^\]]+\]\.env\[name=(PGHOST|FAIR_PUBLIC_ORIGIN|FAIR_TRUSTED_PROXIES|FAIR_NOTIFY_BASE_URL|FAIR_INGRESS_ENDPOINTS|FAIR_DEPLOYMENT_MODE|FAIR_AUDIT_STORE_(BUCKET|ENDPOINT|REGION)|FAIR_REPORT_STORE_(BUCKET|ENDPOINT|REGION)|FAIR_AUDIT_STORAGE_QUOTA|KC_HOSTNAME|OPERATOR_IMAGE_NAME)\]\.value$`),
+	regexp.MustCompile(`^(Deployment|DaemonSet|Job)/[^|]+\|\.spec\.template\.spec\.containers\[name=[^\]]+\]\.env\[name=(PGHOST|FAIR_PUBLIC_ORIGIN|FAIR_TRUSTED_PROXIES|FAIR_NOTIFY_BASE_URL|FAIR_INGRESS_ENDPOINTS|FAIR_DEPLOYMENT_MODE|FAIR_AUDIT_STORE_(BUCKET|ENDPOINT|REGION|CA_FILE)|FAIR_REPORT_STORE_(BUCKET|ENDPOINT|REGION|CA_FILE)|FAIR_AUDIT_STORAGE_QUOTA|KC_HOSTNAME|OPERATOR_IMAGE_NAME)\]\.value$`),
 	regexp.MustCompile(`^NetworkPolicy/[^|]+\|\.spec\.(ingress|egress)\[[0-9]+\]\.(from|to)\[[0-9]+\]\.ipBlock\.cidr$`),
 	regexp.MustCompile(`^Ingress/[^|]+\|\.spec\.(rules\[[0-9]+\]\.host|tls\[[0-9]+\]\.hosts\[[0-9]+\])$`),
 	// F-014 T-18b: the bundled database's volume (from audit.storageQuota)
@@ -638,6 +638,8 @@ func otherValues(t *testing.T, leaves map[string]map[string]any, base map[string
 		"stores.report.bucket":   "customer-reports",
 		"stores.report.endpoint": "s3.customer.example:9000",
 		"stores.report.region":   "local",
+		"stores.audit.caFile":    "",
+		"stores.report.caFile":   "/secrets/store/ca.crt",
 		"audit.storageQuota":     "2TiB",
 		"keyStore.kind":          KeyStoreSecrets,
 		"network.internalCIDRs":  []any{"192.168.20.0/24"},

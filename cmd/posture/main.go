@@ -374,7 +374,7 @@ func run() error {
 	// The server, once built, for the installation-state nudge (F-014 T-18a).
 	var served atomic.Pointer[server.Server]
 	if url := os.Getenv("FAIR_NATS_URL"); url != "" {
-		nc, err := natspub.Connect(ctx, natspub.Options{Env: cfg.Env, URL: url, CredsFile: os.Getenv("FAIR_NATS_CREDS_FILE"), Name: "fair-posture"})
+		nc, err := natspub.Connect(ctx, natspub.Options{Env: cfg.Env, URL: url, CredsFile: os.Getenv("FAIR_NATS_CREDS_FILE"), CAFile: os.Getenv("FAIR_NATS_CA_FILE"), Name: "fair-posture"})
 		if err != nil {
 			return err
 		}

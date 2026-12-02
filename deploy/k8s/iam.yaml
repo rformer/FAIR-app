@@ -46,8 +46,18 @@ spec:
           env:
             - { name: FAIR_ENV, value: production }
             - { name: FAIR_DEPLOYMENT_MODE, value: self-hosted } # saas on vendor-operated instances (ADR-005)
+            # The platform's origin: the SAML service provider's entity and
+            # ACS URLs (F-001 T-15), required in production.
+            - { name: FAIR_PUBLIC_ORIGIN, value: https://REPLACE_WITH_PLATFORM_HOST }
             - { name: FAIR_TLS_CERT_FILE, value: /tls/tls.crt }
             - { name: FAIR_TLS_KEY_FILE, value: /tls/tls.key }
+            # app_rw, as iam-worker (F-014 T-18d: the service reads and
+            # writes under RLS through the signed DB context).
+            - { name: PGHOST, value: REPLACE_WITH_DB_HOST }
+            - { name: PGDATABASE, value: fair }
+            - { name: PGSSLMODE, value: verify-full }
+            - { name: PGSSLROOTCERT, value: /db-ca/ca.crt }
+            - { name: FAIR_DB_PASSWORD_FILE, value: /secrets/db/password }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -63,9 +73,30 @@ spec:
             limits: { memory: 512Mi }
           volumeMounts:
             - { name: tls, mountPath: /tls, readOnly: true }
+            - { name: db, mountPath: /secrets/db, readOnly: true }
+            - { name: db-ca, mountPath: /db-ca, readOnly: true }
       volumes:
         - name: tls
           secret: { secretName: iam-tls, defaultMode: 0440 }
+        - name: db
+          secret: { secretName: iam-db-app, defaultMode: 0400 }
+        - name: db-ca
+          secret: { secretName: db-ca, defaultMode: 0440 }
+---
+# Egress: PostgreSQL and DNS (F-014 T-18d). The identity providers' metadata
+# and token endpoints are the IdP decisions' and are not opened here.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iam-egress
+  namespace: fair-platform
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: iam }
+  policyTypes: [Egress]
+  egress:
+    - ports: [{ port: 5432, protocol: TCP }]
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
 ---
 apiVersion: v1
 kind: Service
@@ -220,6 +251,9 @@ spec:
             - { name: FAIR_DB_PASSWORD_FILE, value: /secrets/db/password }
             - { name: FAIR_NATS_URL, value: tls://nats.fair-platform:4222 }
             - { name: FAIR_NATS_CREDS_FILE, value: /secrets/nats/worker.creds }
+            # The NATS server's CA: the installation CA for the bundled NATS,
+            # or the brought server's, delivered with the credentials.
+            - { name: FAIR_NATS_CA_FILE, value: /secrets/nats/ca.crt }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

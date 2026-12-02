@@ -129,6 +129,8 @@ spec:
           volumeMounts:
             - { name: keys, mountPath: /keys }
             - { name: tls, mountPath: /render/tls }
+            - { name: db, mountPath: /render/db }
+            - { name: db-ca, mountPath: /render/db-ca }
             - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
             - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
             - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
@@ -150,6 +152,8 @@ spec:
           volumeMounts:
             - { name: keys, mountPath: /keys }
             - { name: tls, mountPath: /render/tls }
+            - { name: db, mountPath: /render/db }
+            - { name: db-ca, mountPath: /render/db-ca }
             - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
             - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
             - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
@@ -165,6 +169,12 @@ spec:
         - name: keys
           emptyDir: { medium: Memory, sizeLimit: 1Mi }
         - name: tls # fair/platform/iam-tls, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: db # fair/platform/iam-db-app, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: db-ca # fair/platform/db-ca, rendered from OpenBao
           secret: null
           emptyDir: { medium: Memory, sizeLimit: 1Mi }
         - name: openbao-agent

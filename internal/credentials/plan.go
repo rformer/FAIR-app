@@ -93,6 +93,19 @@ type generator struct {
 	idpSecret []byte
 }
 
+// internalCA is the CA the bundled dependencies' server certificates chain
+// to, as the clients' CA file (FAIR_NATS_CA_FILE, FAIR_*_STORE_CA_FILE;
+// F-014 T-18d): the installation CA, or the customer's issuer's CA file.
+func (g *generator) internalCA() ([]byte, error) {
+	if g.ca != nil {
+		return g.ca.PEM, nil
+	}
+	if g.d.TLS.CAFile != "" {
+		return readFile(g.d, g.d.TLS.CAFile)
+	}
+	return nil, errors.New("credentials: no internal CA for the bundled dependencies' clients")
+}
+
 // IDPClientSecret is the file of iam's secrets directory holding the
 // first OIDC IdP's client secret (installrun.IDPClientSecretPath): copied
 // from the decisions' idp.client_secret_file, or generated for the bundled
@@ -426,8 +439,12 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 			loc := platform(NSPlatform, b.secret)
 			add(Group{Name: "object-store-" + b.secret, What: "the bundled object store's account for bucket " + b.bucket + " (owns only that bucket)",
 				Algorithm: "20-character access key id, 30 random bytes secret key", Entries: []Location{loc}, Generated: true,
-				gen: func(*generator) ([]Entry, error) {
-					return []Entry{{Location: loc, Type: typeOpaque, Data: data("access-key", accessKeyID(), "secret-key", secretAccessKey())}}, nil
+				gen: func(g *generator) ([]Entry, error) {
+					ca, err := g.internalCA()
+					if err != nil {
+						return nil, err
+					}
+					return []Entry{{Location: loc, Type: typeOpaque, Data: data("access-key", accessKeyID(), "secret-key", secretAccessKey(), "ca.crt", ca)}}, nil
 				},
 				public: func([]Entry) (map[string]string, error) { return map[string]string{"bucket": b.bucket}, nil }})
 		}
@@ -450,6 +467,17 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 				out := make([]Entry, len(locs))
 				for i, l := range locs {
 					out[i] = Entry{Location: l, Type: typeOpaque, Data: data("access-key", ak, "secret-key", sk)}
+				}
+				// The store's CA, when not one the system roots verify
+				// (FAIR_*_STORE_CA_FILE; F-014 T-18d).
+				if st.CAFile != "" {
+					ca, err := readFile(g.d, st.CAFile)
+					if err != nil {
+						return nil, err
+					}
+					for i := range out {
+						out[i].Data["ca.crt"] = ca
+					}
 				}
 				return out, nil
 			}})
@@ -486,8 +514,12 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 					{Location: auth, Type: typeOpaque, Data: data("resolver.conf", a.resolver)},
 					{Location: signing, Type: typeOpaque, Data: a.signing},
 				}
+				ca, err := g.internalCA()
+				if err != nil {
+					return nil, err
+				}
 				for i, u := range NATSUsers {
-					out = append(out, Entry{Location: natsLocs[i], Type: typeOpaque, Data: data(u.Name+".creds", a.creds[u.Name])})
+					out = append(out, Entry{Location: natsLocs[i], Type: typeOpaque, Data: data(u.Name+".creds", a.creds[u.Name], "ca.crt", ca)})
 				}
 				return out, nil
 			}})
@@ -498,9 +530,13 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 				if err != nil {
 					return nil, err
 				}
+				ca, err := readFile(g.d, dep.NATS.CAFile)
+				if err != nil {
+					return nil, err
+				}
 				out := make([]Entry, len(NATSUsers))
 				for i, u := range NATSUsers {
-					out[i] = Entry{Location: natsLocs[i], Type: typeOpaque, Data: data(u.Name+".creds", c)}
+					out[i] = Entry{Location: natsLocs[i], Type: typeOpaque, Data: data(u.Name+".creds", c, "ca.crt", ca)}
 				}
 				return out, nil
 			}})

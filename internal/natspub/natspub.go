@@ -9,9 +9,11 @@ package natspub
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"github.com/rformer/fair-app/pkg/telemetry"
+	"os"
 	"strings"
 	"time"
 
@@ -27,11 +29,14 @@ type Publisher struct {
 
 // Options configures Connect.
 type Options struct {
-	Env       string   // "production" requires tls:// URLs
-	URL       string   // e.g. tls://nats.fair-platform:4222
-	CredsFile string   // optional NATS credentials file (mounted secret)
-	Name      string   // client name shown in NATS monitoring
-	Subjects  []string // subjects that must be captured by a stream
+	Env       string // "production" requires tls:// URLs
+	URL       string // e.g. tls://nats.fair-platform:4222
+	CredsFile string // optional NATS credentials file (mounted secret)
+	// CAFile is the server's CA (PEM; FAIR_NATS_CA_FILE): the installation
+	// CA for the bundled NATS (F-014 T-18d). Empty: the system roots.
+	CAFile   string
+	Name     string   // client name shown in NATS monitoring
+	Subjects []string // subjects that must be captured by a stream
 }
 
 // Connect dials NATS with TLS 1.2 or later and checks that every required
@@ -49,7 +54,20 @@ func Connect(ctx context.Context, o Options) (*Publisher, error) {
 	}
 	opts := []nats.Option{nats.Name(o.Name), nats.Timeout(10 * time.Second), nats.MaxReconnects(-1)}
 	if strings.Contains(o.URL, "tls://") { // always the case in production
-		opts = append(opts, nats.Secure(&tls.Config{MinVersion: tls.VersionTLS12}))
+		cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+		if o.CAFile != "" {
+			pem, err := os.ReadFile(o.CAFile) // #nosec G304 -- the operator's CA file
+			if err != nil {
+				return nil, fmt.Errorf("natspub: CA file: %w", err)
+			}
+			cfg.RootCAs = x509.NewCertPool()
+			if !cfg.RootCAs.AppendCertsFromPEM(pem) {
+				return nil, errors.New("natspub: the CA file holds no certificate")
+			}
+		}
+		opts = append(opts, nats.Secure(cfg))
+	} else if o.CAFile != "" {
+		return nil, errors.New("natspub: a CA file needs a tls:// URL")
 	}
 	if o.CredsFile != "" {
 		opts = append(opts, nats.UserCredentials(o.CredsFile))

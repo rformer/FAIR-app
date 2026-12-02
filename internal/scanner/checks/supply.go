@@ -14,7 +14,11 @@ import (
 )
 
 // 5. Every platform container runs an image of the signed release manifest,
-// referenced by digest, and the digest actually running is that one.
+// referenced by digest, and the digest actually running is that one. An
+// image the installation pulls from its own registry (the decisions'
+// registry, the chart's global.registry: F-014 T-18d) is the release's
+// repository re-rooted there: it is recognised by its repository path's
+// suffix (releaseImages.lookup) and must carry the manifest's digest.
 func imageDigests(cfg Config) check {
 	c := check{Meta: Meta{ID: "image_digests", Title: "Running images match the signed release manifest",
 		Controls:    []string{"CM-14", "SI-7", "SR-4"},
@@ -24,14 +28,14 @@ func imageDigests(cfg Config) check {
 		if err != nil {
 			return nil, wrapManifest(err)
 		}
-		want := map[string]string{} // repository -> digest
+		want := releaseImages{}
 		for _, img := range m.Images {
-			want[releasemanifest.Repository(img)] = releasemanifest.Digest(img)
+			want.add(img)
 		}
 		// The release's mirrored third-party copies (F-014 T-10, design
 		// §3.17), verified by the release key's signature at release.
 		for _, x := range m.Mirrors {
-			want[releasemanifest.Repository(x.Image)] = releasemanifest.Digest(x.Image)
+			want.add(x.Image)
 		}
 		ps, err := pods(ctx, r, s)
 		if err != nil {
@@ -47,7 +51,7 @@ func imageDigests(cfg Config) check {
 			w := p.workload()
 			for _, ctr := range p.containers() {
 				repo := releasemanifest.Repository(ctr.Image)
-				exp, known := want[repo]
+				exp, known := want.lookup(repo, releasemanifest.Digest(ctr.Image))
 				switch {
 				case !known:
 					problems[w] = append(problems[w], issue{"high", ctr.Name + ": image " + repo + " is not in release " + m.Release})
@@ -79,6 +83,53 @@ func imageDigests(cfg Config) check {
 		return out, nil
 	}
 	return c
+}
+
+// releaseImages are the release manifest's images: digests by repository,
+// and by every suffix of a repository's path that drops at least its
+// registry host (ghcr.io/rformer/fair-iam: rformer/fair-iam, fair-iam).
+type releaseImages struct {
+	exact  map[string]string   // repository -> digest
+	suffix map[string][]string // path suffix -> digests
+}
+
+func (r *releaseImages) add(image string) {
+	if r.exact == nil {
+		r.exact, r.suffix = map[string]string{}, map[string][]string{}
+	}
+	repo, digest := releasemanifest.Repository(image), releasemanifest.Digest(image)
+	r.exact[repo] = digest
+	parts := strings.Split(repo, "/")
+	for i := 1; i < len(parts); i++ {
+		s := strings.Join(parts[i:], "/")
+		if !slices.Contains(r.suffix[s], digest) {
+			r.suffix[s] = append(r.suffix[s], digest)
+		}
+	}
+}
+
+// lookup returns the digest the release names for repo: its own, or, for a
+// repository the release does not name, that of the release images whose
+// path ends as repo's does after its registry host, longest suffix first
+// (the release re-rooted under another registry). Among several candidates
+// for that suffix the one equal to digest is returned, else the first. A
+// repository that shares no suffix is unknown.
+func (r releaseImages) lookup(repo, digest string) (string, bool) {
+	if d, ok := r.exact[repo]; ok {
+		return d, true
+	}
+	parts := strings.Split(repo, "/")
+	for i := 1; i < len(parts); i++ {
+		ds := r.suffix[strings.Join(parts[i:], "/")]
+		if len(ds) == 0 {
+			continue
+		}
+		if slices.Contains(ds, digest) {
+			return digest, true
+		}
+		return ds[0], true
+	}
+	return "", false
 }
 
 // knownVerifiers are admission configurations of image signature verifiers

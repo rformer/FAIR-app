@@ -61,8 +61,10 @@ spec:
             - { name: FAIR_REPORT_STORE_REGION, value: us-east-1 }
             - { name: FAIR_REPORT_STORE_ACCESS_KEY_FILE, value: /secrets/report-store/access-key }
             - { name: FAIR_REPORT_STORE_SECRET_KEY_FILE, value: /secrets/report-store/secret-key }
-            # The store's CA, if not one the system trusts.
-            # - { name: FAIR_REPORT_STORE_CA_FILE, value: /secrets/report-store/ca.crt }
+            # The store's CA, delivered with the credentials: the installation
+            # CA for the bundled store, or the brought store's (empty: the
+            # system roots).
+            - { name: FAIR_REPORT_STORE_CA_FILE, value: /secrets/report-store/ca.crt }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

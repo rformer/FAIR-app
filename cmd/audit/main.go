@@ -53,7 +53,7 @@
 //	                                 required in production
 //	FAIR_NATS_URL                    NATS, for scope changes (the API's grant
 //	                                 cache otherwise refreshes on its own);
-//	                                 FAIR_NATS_CREDS_FILE optional
+//	                                 FAIR_NATS_CREDS_FILE, FAIR_NATS_CA_FILE optional
 //	POD_NAME                         this replica's name, in leader logs
 package main
 
@@ -401,7 +401,7 @@ func run() error {
 			NetworkBinding: func(bu string) (string, error) { return sc.Enum(settings.KeySessionNetworkBinding, bu) },
 			ReauthMaxAge:   sc.ReauthMaxAge})
 		if url := os.Getenv("FAIR_NATS_URL"); url != "" {
-			nc, err := natspub.Connect(ctx, natspub.Options{Env: cfg.Env, URL: url, CredsFile: os.Getenv("FAIR_NATS_CREDS_FILE"), Name: "fair-audit"})
+			nc, err := natspub.Connect(ctx, natspub.Options{Env: cfg.Env, URL: url, CredsFile: os.Getenv("FAIR_NATS_CREDS_FILE"), CAFile: os.Getenv("FAIR_NATS_CA_FILE"), Name: "fair-audit"})
 			if err != nil {
 				return err
 			}

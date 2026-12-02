@@ -133,6 +133,7 @@ spec:
                     - { name: FAIR_AUDIT_STORE_CREDENTIALS, value: web-identity }
                     - { name: FAIR_AUDIT_STORE_ACCESS_KEY_FILE, $patch: delete }
                     - { name: FAIR_AUDIT_STORE_SECRET_KEY_FILE, $patch: delete }
+                    - { name: FAIR_AUDIT_STORE_CA_FILE, $patch: delete }
                     # SaaS: write-once checkpoint copies (F-002 AC-10).
                     - { name: FAIR_AUDIT_WORM_BUCKET, value: "${FAIR_AUDIT_WORM_BUCKET}" }
                     - { name: FAIR_AUDIT_WORM_ENDPOINT, value: "${FAIR_AUDIT_WORM_ENDPOINT}" }
@@ -160,6 +161,7 @@ spec:
                     - { name: FAIR_REPORT_STORE_CREDENTIALS, value: web-identity }
                     - { name: FAIR_REPORT_STORE_ACCESS_KEY_FILE, $patch: delete }
                     - { name: FAIR_REPORT_STORE_SECRET_KEY_FILE, $patch: delete }
+                    - { name: FAIR_REPORT_STORE_CA_FILE, $patch: delete }
                   volumeMounts:
                     - { mountPath: /secrets/report-store, $patch: delete }
               volumes:

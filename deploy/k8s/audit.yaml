@@ -55,6 +55,10 @@ spec:
             - { name: FAIR_AUDIT_STORE_REGION, value: us-east-1 }
             - { name: FAIR_AUDIT_STORE_ACCESS_KEY_FILE, value: /secrets/store/access-key }
             - { name: FAIR_AUDIT_STORE_SECRET_KEY_FILE, value: /secrets/store/secret-key }
+            # The store's CA, delivered with the credentials: the installation
+            # CA for the bundled store, or the brought store's (empty: the
+            # system roots).
+            - { name: FAIR_AUDIT_STORE_CA_FILE, value: /secrets/store/ca.crt }
             # The audit trail's storage quota (F-002 T-20; sized by F-014):
             # alerts at 75% and 90%; at 100% every other service's operation
             # that records an event is refused until there is room.

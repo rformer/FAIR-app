@@ -56,7 +56,7 @@ spec:
             # The cluster's pod and service ranges: never a destination (design §3.4).
             - { name: FAIR_NOTIFY_CLUSTER_CIDRS, value: "10.96.0.0/12,10.244.0.0/16" }
             # The SMTP relay's password file(s), named in its configuration.
-            - { name: FAIR_NOTIFY_SMTP_DIR, value: /keys/smtp }
+            - { name: FAIR_NOTIFY_SMTP_DIR, value: /secrets/smtp }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -74,7 +74,7 @@ spec:
             - { name: tls, mountPath: /tls, readOnly: true }
             - { name: db, mountPath: /secrets/db, readOnly: true }
             - { name: db-ca, mountPath: /db-ca, readOnly: true }
-            - { name: smtp, mountPath: /keys/smtp, readOnly: true }
+            - { name: smtp, mountPath: /secrets/smtp, readOnly: true }
       volumes:
         - name: tls
           secret: { secretName: notify-tls, defaultMode: 0440 }

@@ -25,7 +25,7 @@
 //	                        risk API; required in production
 //	FAIR_NATS_URL           NATS, for scope changes (the API's grant cache
 //	                        otherwise refreshes on its own);
-//	                        FAIR_NATS_CREDS_FILE optional
+//	                        FAIR_NATS_CREDS_FILE, FAIR_NATS_CA_FILE optional
 //	FAIR_ENGINE_ADDR        the simulation engine's gate, host:port (F-005
 //	                        T-11), with FAIR_ENGINE_CLIENT_DIR (the client
 //	                        certificate and the gate's pins); required in
@@ -504,7 +504,7 @@ func run() error {
 	if jwtKeys != nil {
 		grants := authz.NewCache(authz.CacheOptions{Loader: authz.DBLoader(pool)})
 		if url := os.Getenv("FAIR_NATS_URL"); url != "" {
-			nc, err := natspub.Connect(ctx, natspub.Options{Env: cfg.Env, URL: url, CredsFile: os.Getenv("FAIR_NATS_CREDS_FILE"), Name: "fair-risk"})
+			nc, err := natspub.Connect(ctx, natspub.Options{Env: cfg.Env, URL: url, CredsFile: os.Getenv("FAIR_NATS_CREDS_FILE"), CAFile: os.Getenv("FAIR_NATS_CA_FILE"), Name: "fair-risk"})
 			if err != nil {
 				return err
 			}
