@@ -1,5 +1,5 @@
 # ADR-018 KMS release signing: the AWS SDK for Go v2, in releasegen only
-Status: Accepted (Robert Former, 2026-11-20; F-012 T-06). Amendment 1 (the licence key, F-014 T-20) Proposed.
+Status: Accepted (Robert Former, 2026-11-20; F-012 T-06). Amendment 1 (the licence key, F-014 T-20) Accepted 2026-12-02.
 Date: 2026-11-20
 
 ## Context
@@ -44,7 +44,7 @@ Use the **AWS SDK for Go v2**: `service/kms`, `service/sts` and `credentials/sts
 - F-012 T-18 (2026-11-26): `cmd/accessctl` (just-in-time operator access, design §3.9) adds `service/ssoadmin` v1.52.4, `service/eks` v1.105.4 and `service/iam` v1.64.8, of the same SDK release as `service/kms` v1.62.4 (2026-11-05), so the core stays at v1.47.7. They are wrapped in `internal/accessctl` behind small interfaces with fakes in tests, with credentials only from the web identity token file and FIPS endpoints, as above. Only `cmd/accessctl` links them, and the SDK is linked only into `cmd/accessctl` and `cmd/releasegen` (`TestSDKLinkedOnlyIntoTools`, over `go list -deps ./cmd/...`).
 
 ## Amendment 1 (2026-12-01, F-014 T-20): the licence key
-Status: Proposed (pending acceptance by Robert Former)
+Status: Accepted (Robert Former, 2026-12-02)
 
 **Context.** ADR-021 (F-014 OQ7) signs licences with a dedicated ECDSA P-256 key in KMS, never the release key, through this ADR's signer, so that no new SDK is linked; it leaves the key, its role and the signer's use for licences to this amendment. Two facts shape the role: `internal/kmssign` takes credentials only from a web identity token file (above), so the issuing principal must be a workflow with an OIDC token, not an operator's session; and a licence-issuing role must never be able to sign a release, nor the release workflow a licence.
 
