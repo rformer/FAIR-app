@@ -59,6 +59,9 @@ type Cluster interface {
 	// Forward forwards a local port on 127.0.0.1 to port of a ready pod
 	// behind the Service; it returns host:port and the function stopping it.
 	Forward(ctx context.Context, namespace, service string, port int) (addr string, stop func(), err error)
+	// ForwardPod forwards a local port on 127.0.0.1 to port of a running
+	// pod, ready or not (a sealed OpenBao server is not ready).
+	ForwardPod(ctx context.Context, namespace, pod string, port int) (addr string, stop func(), err error)
 	// IssuerKeys returns the cluster's service-account token issuer and
 	// its public keys (the JWKS of /openid/v1/jwks).
 	IssuerKeys(ctx context.Context) (issuer string, jwks []byte, err error)
@@ -175,6 +178,11 @@ func (k *Kube) ApplyConfigMap(ctx context.Context, namespace, name string, label
 	cm, err := c.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		_, err = c.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: maps.Clone(labels)}, Data: maps.Clone(data)}, metav1.CreateOptions{FieldManager: FieldManager})
+		if apierrors.IsNotFound(err) {
+			if _, nerr := k.cs.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{}); apierrors.IsNotFound(nerr) {
+				return fmt.Errorf("%w: %s", installer.ErrNoNamespace, namespace)
+			}
+		}
 		return err
 	}
 	if err != nil {
@@ -391,10 +399,15 @@ func (k *Kube) Forward(ctx context.Context, namespace, service string, port int)
 	if err != nil {
 		return "", nil, err
 	}
-	target := port
+	target, named := port, ""
 	for _, p := range svc.Spec.Ports {
-		if int(p.Port) == port && p.TargetPort.IntValue() > 0 {
+		if int(p.Port) != port {
+			continue
+		}
+		if p.TargetPort.IntValue() > 0 {
 			target = p.TargetPort.IntValue()
+		} else if p.TargetPort.StrVal != "" {
+			named = p.TargetPort.StrVal // a container port's name, resolved in the pod
 		}
 	}
 	sel := metav1.FormatLabelSelector(&metav1.LabelSelector{MatchLabels: svc.Spec.Selector})
@@ -402,16 +415,37 @@ func (k *Kube) Forward(ctx context.Context, namespace, service string, port int)
 	if err != nil {
 		return "", nil, err
 	}
-	var pod string
 	for _, p := range pods.Items {
-		if p.Status.Phase == corev1.PodRunning && ready(p) {
-			pod = p.Name
-			break
+		if p.Status.Phase != corev1.PodRunning || !ready(p) {
+			continue
 		}
+		if named != "" {
+			found := false
+			for _, c := range p.Spec.Containers {
+				for _, cp := range c.Ports {
+					if cp.Name == named {
+						target, found = int(cp.ContainerPort), true
+					}
+				}
+			}
+			if !found {
+				return "", nil, fmt.Errorf("provision: %s/%s: pod %s has no port named %s", namespace, service, p.Name, named)
+			}
+		}
+		return k.forward(ctx, namespace, p.Name, target)
 	}
-	if pod == "" {
-		return "", nil, fmt.Errorf("provision: no ready pod behind %s/%s", namespace, service)
+	return "", nil, fmt.Errorf("provision: no ready pod behind %s/%s", namespace, service)
+}
+
+// ForwardPod implements Cluster.
+func (k *Kube) ForwardPod(ctx context.Context, namespace, pod string, port int) (string, func(), error) {
+	if k.cfg == nil {
+		return "", nil, errors.New("provision: no port-forward without a REST configuration")
 	}
+	return k.forward(ctx, namespace, pod, port)
+}
+
+func (k *Kube) forward(ctx context.Context, namespace, pod string, target int) (string, func(), error) {
 	rt, upgrader, err := spdy.RoundTripperFor(k.cfg)
 	if err != nil {
 		return "", nil, err
@@ -431,15 +465,15 @@ func (k *Kube) Forward(ctx context.Context, namespace, service string, port int)
 	case <-readyCh:
 	case err := <-errCh:
 		cancel()
-		return "", nil, fmt.Errorf("provision: forwarding to %s/%s: %w", namespace, service, err)
+		return "", nil, fmt.Errorf("provision: forwarding to %s/%s: %w", namespace, pod, err)
 	case <-time.After(30 * time.Second):
 		cancel()
-		return "", nil, fmt.Errorf("provision: forwarding to %s/%s timed out", namespace, service)
+		return "", nil, fmt.Errorf("provision: forwarding to %s/%s timed out", namespace, pod)
 	}
 	ports, err := pf.GetPorts()
 	if err != nil || len(ports) != 1 {
 		cancel()
-		return "", nil, fmt.Errorf("provision: forwarding to %s/%s: no local port: %w", namespace, service, err)
+		return "", nil, fmt.Errorf("provision: forwarding to %s/%s: no local port: %w", namespace, pod, err)
 	}
 	return net.JoinHostPort("127.0.0.1", strconv.Itoa(int(ports[0].Local))), cancel, nil
 }

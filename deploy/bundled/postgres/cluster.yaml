@@ -33,7 +33,7 @@ spec:
   enableSuperuserAccess: true
   superuserSecret: { name: fair-db-superuser }
   certificates:
-    serverCASecret: fair-db-ca
+    serverCASecret: fair-db-server-ca # not fair-db-ca: CloudNativePG's own client CA takes that name (F-014 T-18c)
     serverTLSSecret: fair-db-server-tls
   bootstrap:
     initdb:

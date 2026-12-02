@@ -924,8 +924,16 @@ func (t *templater) walk(n *yaml.Node, kind, name string, path []string) error {
 					return err
 				}
 				continue
-			case (k == "image" || kind == "Cluster" && k == "imageName") && v.Kind == yaml.ScalarNode:
-				if err := t.image(v); err != nil {
+			case k == "image" && v.Kind == yaml.ScalarNode:
+				if err := t.image(v, ""); err != nil {
+					return err
+				}
+				continue
+			case kind == "Cluster" && k == "imageName" && v.Kind == yaml.ScalarNode:
+				// CloudNativePG reads the PostgreSQL major version from the
+				// image's tag and refuses a digest alone (F-014 T-18c): the
+				// tag names it, the digest still decides what runs.
+				if err := t.image(v, PostgresMajor); err != nil {
 					return err
 				}
 				continue
@@ -962,14 +970,22 @@ func (t *templater) walk(n *yaml.Node, kind, name string, path []string) error {
 
 // image templates a release image (or a mirrored copy) under
 // global.registry, by its digest.
-func (t *templater) image(v *yaml.Node) error {
+func (t *templater) image(v *yaml.Node, tag string) error {
 	m := t.imageRE.FindStringSubmatch(v.Value)
 	if m == nil {
 		return fmt.Errorf("image %s is not the release's (%s/…@sha256:…)", v.Value, t.registry)
 	}
-	setToken(v, t.token(fmt.Sprintf("{{ print .Values.global.registry %q | toJson }}", "/"+m[1]), "global.registry"))
+	ref := m[1]
+	if tag != "" {
+		ref = strings.Replace(ref, "@", ":"+tag+"@", 1)
+	}
+	setToken(v, t.token(fmt.Sprintf("{{ print .Values.global.registry %q | toJson }}", "/"+ref), "global.registry"))
 	return nil
 }
+
+// PostgresMajor is the bundled PostgreSQL's major version (the Dockerfile's
+// postgres target), the tag of the CloudNativePG Cluster's imageName.
+const PostgresMajor = "16"
 
 // literal refuses a placeholder anywhere under n.
 func literal(n *yaml.Node, path []string) error {
@@ -993,7 +1009,7 @@ func (t *templater) env(item *yaml.Node, path []string) error {
 		return t.walk(item, "", "", path)
 	}
 	if t.imageRE.MatchString(v.Value) {
-		return t.image(v)
+		return t.image(v, "")
 	}
 	p, ok := ChartEnv[nm.Value]
 	if !ok {

@@ -16,9 +16,6 @@ path "secret/data/fair/platform/db-ca" {
 path "secret/data/fair/platform/iam-db-app" {
   capabilities = ["read"]
 }
-path "secret/data/fair/platform/iam-db-migrator" {
-  capabilities = ["read"]
-}
 path "secret/data/fair/platform/iam-tls" {
   capabilities = ["read"]
 }

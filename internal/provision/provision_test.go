@@ -168,6 +168,13 @@ func (f *fakeCluster) Forward(_ context.Context, ns, svc string, port int) (stri
 	return "127.0.0.1:40000", func() {}, nil
 }
 
+func (f *fakeCluster) ForwardPod(_ context.Context, ns, pod string, port int) (string, func(), error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forwards = append(f.forwards, fmt.Sprintf("%s/pod/%s:%d", ns, pod, port))
+	return "127.0.0.1:40001", func() {}, nil
+}
+
 func (f *fakeCluster) IssuerKeys(context.Context) (string, []byte, error) {
 	return "https://kubernetes.default.svc.cluster.local", f.issuerJWKS, nil
 }
@@ -346,7 +353,7 @@ func decisions(t *testing.T, r ...string) *installer.Decisions {
 		t.Fatal(err)
 	}
 	s := strings.ReplaceAll(string(b), "\r\n", "\n")
-	s = s[strings.Index(s, "```yaml\n")+8:]
+	s = s[strings.Index(s, "## Example\n```yaml\n")+len("## Example\n```yaml\n"):]
 	s = s[:strings.Index(s, "```")]
 	s = strings.NewReplacer(r...).Replace(s)
 	dir := t.TempDir()
@@ -611,12 +618,6 @@ func TestProvisionOpenBao(t *testing.T) {
 	}
 	if !slices.Contains(st.keys, "s3.example.com:443 brought-access") {
 		t.Errorf("brought store keys %v", st.keys)
-	}
-	// The bundled OpenBao is refused until its initialization exists.
-	d.Dependencies.OpenBao.Bundled = true
-	e.KV, e.OpenBao = nil, nil
-	if _, err := e.Credentials(ctx); err == nil || !strings.Contains(err.Error(), "not yet available") {
-		t.Errorf("bundled OpenBao: %v", err)
 	}
 }
 

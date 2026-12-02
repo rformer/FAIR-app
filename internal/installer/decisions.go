@@ -159,13 +159,78 @@ type Dependencies struct {
 	NATS        NATS        `yaml:"nats"`
 	ObjectStore ObjectStore `yaml:"object_store"`
 	Keycloak    Bundled     `yaml:"keycloak"`
-	OpenBao     Bundled     `yaml:"openbao"`
+	OpenBao     OpenBao     `yaml:"openbao"`
 	Collector   Collector   `yaml:"collector"`
 }
 
 // Bundled is a dependency with no brought form here.
 type Bundled struct {
 	Bundled bool `yaml:"bundled"`
+}
+
+// OpenBao is the bundled OpenBao key store, or none (a brought OpenBao is
+// key_store's address).
+type OpenBao struct {
+	Bundled bool `yaml:"bundled"`
+	// Unseal is how the bundled OpenBao is initialized and unsealed (design
+	// §3.6 "Bundled OpenBao initialization", D-OQ9; F-014 T-18c): required
+	// with the bundled OpenBao, refused otherwise.
+	Unseal *Unseal `yaml:"unseal"`
+}
+
+// Unseal is one of Shamir shares or a KMS seal.
+type Unseal struct {
+	Shamir *Shares    `yaml:"shamir"`
+	KMS    *KMSUnseal `yaml:"kms"`
+}
+
+// Shares are Shamir key shares (the unseal keys, or a KMS seal's recovery
+// keys): fairctl writes each to its custodian path as a new file, mode
+// 0600, and never prints or logs one.
+type Shares struct {
+	Shares    int `yaml:"shares"`
+	Threshold int `yaml:"threshold"`
+	// Custodians are the output paths, one per share (removable media,
+	// each custodian's own): the file must not exist yet, and its directory
+	// must be accessible to its owner only.
+	Custodians []string `yaml:"custodians"`
+}
+
+// KMSUnseal is auto-unseal through the customer's KMS or HSM: the seal
+// stanza (an HCL file with one seal block, its credentials referenced by
+// path under /openbao/seal), the files it reads, the KMS's address ranges
+// (OpenBao's only egress beyond its peers) and the recovery keys' shares.
+type KMSUnseal struct {
+	SealFile        string   `yaml:"seal_file"`
+	CredentialFiles []string `yaml:"credential_files"`
+	EgressCIDRs     []string `yaml:"egress_cidrs"`
+	Recovery        Shares   `yaml:"recovery"`
+}
+
+// Method is the unseal method's name: shamir or kms.
+func (u *Unseal) Method() string {
+	switch {
+	case u == nil:
+		return ""
+	case u.KMS != nil:
+		return "kms"
+	default:
+		return "shamir"
+	}
+}
+
+// KeyShares are the shares fairctl writes: the unseal keys (shamir) or the
+// recovery keys (kms).
+func (u *Unseal) KeyShares() Shares {
+	switch {
+	case u == nil:
+		return Shares{}
+	case u.KMS != nil:
+		return u.KMS.Recovery
+	case u.Shamir != nil:
+		return *u.Shamir
+	}
+	return Shares{}
 }
 
 // Postgres is the database.
@@ -597,6 +662,7 @@ func (d *Decisions) Check() []Problem {
 	case "openbao":
 		if d.Dependencies.OpenBao.Bundled {
 			none("key_store", d.KeyStore.Address, d.KeyStore.CAFile, d.KeyStore.TokenFile)
+			ps = append(ps, d.checkUnseal()...)
 		} else {
 			https("key_store.address", d.KeyStore.Address, true)
 			file("key_store.ca_file", d.KeyStore.CAFile, true)
@@ -618,6 +684,10 @@ func (d *Decisions) Check() []Problem {
 		file("tls.key_file", d.TLS.KeyFile, true)
 	default:
 		bad("tls.issuer", "must be installation-ca, cert-manager or files")
+	}
+
+	if !d.Dependencies.OpenBao.Bundled && d.Dependencies.OpenBao.Unseal != nil {
+		bad("dependencies.openbao.unseal", "only with the bundled OpenBao")
 	}
 
 	pg := d.Dependencies.Postgres
@@ -678,6 +748,82 @@ func (d *Decisions) Check() []Problem {
 	slices.SortStableFunc(ps, func(a, b Problem) int { return strings.Compare(a.Field, b.Field) })
 	return ps
 }
+
+// checkUnseal checks dependencies.openbao.unseal (the bundled OpenBao).
+func (d *Decisions) checkUnseal() []Problem {
+	var ps []Problem
+	bad := func(field, msg string) { ps = append(ps, Problem{Field: field, Message: msg}) }
+	const f = "dependencies.openbao.unseal"
+	u := d.Dependencies.OpenBao.Unseal
+	switch {
+	case u == nil:
+		bad(f, "required with the bundled OpenBao: shamir (shares, threshold, custodians) or kms (seal_file, credential_files, egress_cidrs, recovery)")
+		return ps
+	case (u.Shamir == nil) == (u.KMS == nil):
+		bad(f, "exactly one of shamir and kms")
+		return ps
+	}
+	shares := func(field string, s Shares) {
+		if s.Shares < 1 || s.Shares > MaxShares {
+			bad(field+".shares", fmt.Sprintf("from 1 to %d", MaxShares))
+		}
+		if s.Threshold < 1 || s.Threshold > s.Shares || s.Threshold == 1 && s.Shares > 1 {
+			bad(field+".threshold", "from 2 to shares (1 only with a single share)")
+		}
+		if len(s.Custodians) != s.Shares {
+			bad(field+".custodians", "one output path per share")
+		}
+		for i, c := range s.Custodians {
+			cf := fmt.Sprintf("%s.custodians[%d]", field, i)
+			switch {
+			case !isPath(c) || c == "":
+				bad(cf, "is not a file path")
+			case slices.ContainsFunc(s.Custodians[:i], func(o string) bool { return filepath.Clean(d.Path(o)) == filepath.Clean(d.Path(c)) }):
+				bad(cf, "the same path as another share")
+			}
+		}
+	}
+	if u.Shamir != nil {
+		shares(f+".shamir", *u.Shamir)
+		return ps
+	}
+	k := u.KMS
+	if k.SealFile == "" || !isPath(k.SealFile) {
+		bad(f+".kms.seal_file", "required (the path of an HCL file with one seal block)")
+	}
+	if len(k.CredentialFiles) > 8 {
+		bad(f+".kms.credential_files", "at most 8 files")
+	}
+	names := map[string]bool{}
+	for i, c := range k.CredentialFiles {
+		cf := fmt.Sprintf("%s.kms.credential_files[%d]", f, i)
+		base := filepath.Base(c)
+		switch {
+		case !isPath(c) || c == "":
+			bad(cf, "is not a file path")
+		case !credentialNameRE.MatchString(base):
+			bad(cf, "its file name is not a plain name (letters, digits, '.', '_', '-')")
+		case names[base]:
+			bad(cf, "two credential files of the same name (each is mounted at /openbao/seal/<name>)")
+		}
+		names[base] = true
+	}
+	if len(k.EgressCIDRs) == 0 || len(k.EgressCIDRs) > 8 {
+		bad(f+".kms.egress_cidrs", "1 to 8 address ranges: where OpenBao reaches the KMS")
+	}
+	for i, c := range k.EgressCIDRs {
+		if !ipv4CIDR(c) || d.Mode == "air-gapped" && !privateCIDR(c) {
+			bad(fmt.Sprintf("%s.kms.egress_cidrs[%d]", f, i), "is not an IPv4 range from /8 to /32 (air-gapped: a private one)")
+		}
+	}
+	shares(f+".kms.recovery", k.Recovery)
+	return ps
+}
+
+// MaxShares bounds the Shamir shares an unseal decision may ask for.
+const MaxShares = 10
+
+var credentialNameRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
 
 // isPath reports whether s can be a file path: printable, one line, not a
 // PEM block, at most 4,096 bytes.

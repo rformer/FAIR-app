@@ -1,0 +1,87 @@
+# Generated from internal/credentials.EmergencyAgent (F-014 T-18c; design
+# §3.6 "Migrator credentials"): the OpenBao Agent of the emergency
+# break-glass Job (deploy/k8s/breakglass-emergency.yaml, F-001 T-35), a
+# strategic-merge patch applied by hand with the Job, outside the chart:
+#
+#   kubectl patch --local -f deploy/k8s/breakglass-emergency.yaml --type strategic \
+#     --patch-file deploy/k8s/keys/openbao/breakglass-emergency.yaml -o yaml \
+#     | kubectl -n fair-platform create -f -
+#
+# It runs the migration's agent configuration (iam-migrate.hcl, role
+# fair-iam-migrate, ServiceAccount iam-migrate), which renders the
+# migrator's password and the database CA; the Job's pods carry the
+# migration's label, so iam-migrate-egress-openbao lets them reach OpenBao.
+# The agent is the release's OpenBao image, like the Job's own image a
+# placeholder filled in by hand (the digest the release's iam-migrate Job's
+# agent runs).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: iam-breakglass-emergency
+  namespace: fair-platform
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 65532
+      initContainers:
+        - name: openbao-agent-init
+          image: ghcr.io/rformer/fair-openbao:REPLACE_WITH_DIGEST
+          command: ["/bao", "agent", "-config=/etc/openbao/iam-migrate.hcl", "-exit-after-auth"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: migrator, mountPath: /render/migrator }
+            - { name: db-ca, mountPath: /render/db-ca }
+            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
+            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+        - name: openbao-agent
+          image: ghcr.io/rformer/fair-openbao:REPLACE_WITH_DIGEST
+          restartPolicy: Always
+          command: ["/bao", "agent", "-config=/etc/openbao/iam-migrate.hcl"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: migrator, mountPath: /render/migrator }
+            - { name: db-ca, mountPath: /render/db-ca }
+            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
+            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+      volumes:
+        - name: keys
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: migrator # fair/platform/iam-db-migrator, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: db-ca # fair/platform/db-ca, rendered from OpenBao
+          secret: null
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: openbao-agent
+          configMap: { name: fair-openbao-agent }
+        - name: openbao-ca
+          configMap: { name: openbao-ca }
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken: { audience: openbao, expirationSeconds: 600, path: token }

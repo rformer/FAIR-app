@@ -68,6 +68,20 @@ func NewBaoAdmin(address, caFile, tokenFile string) (*BaoAdmin, error) {
 	return newBaoAdmin(u, tok, &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}}), nil
 }
 
+// NewBaoAdminToken is NewBaoAdmin with the CA and the token in memory (the
+// bundled OpenBao, F-014 T-18c).
+func NewBaoAdminToken(address string, ca []byte, token string) (*BaoAdmin, error) {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") {
+		return nil, errors.New("provision: the OpenBao address is an https URL with no path")
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(ca) {
+		return nil, errors.New("provision: the OpenBao CA holds no certificate")
+	}
+	return newBaoAdmin(u, token, &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}}), nil
+}
+
 func newBaoAdmin(u *url.URL, token string, tr http.RoundTripper) *BaoAdmin {
 	return &BaoAdmin{addr: u, token: token, client: &http.Client{Transport: tr, Timeout: 30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("provision: OpenBao redirected") }}}
@@ -233,9 +247,11 @@ func (e *Env) configureOpenBao(ctx context.Context) error {
 		return fmt.Errorf("provision: OpenBao's auth/%s is a %q method, neither jwt nor kubernetes", AuthPath, kind)
 	}
 	e.fact("openbao", fmt.Sprintf("KV v2 at %s/, %d policies, %s auth at auth/%s with a role per ServiceAccount", credentials.KVMount, len(credentials.Roles()), kind, AuthPath))
-	ca, err := readDecisionFile(e.Decisions, e.Decisions.KeyStore.CAFile)
-	if err != nil {
-		return err
+	ca := e.baoCA // the bundled OpenBao's (openbao-tls)
+	if !e.Decisions.Dependencies.OpenBao.Bundled {
+		if ca, err = readDecisionFile(e.Decisions, e.Decisions.KeyStore.CAFile); err != nil {
+			return err
+		}
 	}
 	if err := e.Cluster.ApplyConfigMap(ctx, credentials.NSPlatform, "openbao-ca", map[string]string{"app.kubernetes.io/managed-by": FieldManager,
 		"app.kubernetes.io/part-of": "fair-platform"}, map[string]string{"ca.crt": string(ca)}); err != nil {

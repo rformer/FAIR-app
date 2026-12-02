@@ -82,6 +82,12 @@ type Image struct {
 	SigDigest, AttDigest string
 	// Provenance is the SLSA predicate; nil: one that ReleasePolicy allows.
 	Provenance map[string]any
+	// Source, when set, is an OCI image layout holding a real image (its
+	// index's first manifest, an image or an index, with every blob it
+	// has): the image is copied from it in place of a synthetic one, and
+	// signed and attested like one (F-014 T-18c: TestInstallKind's release
+	// of the images it built).
+	Source string
 }
 
 // Release describes a release to write.
@@ -337,6 +343,54 @@ func AddImage(t testing.TB, dir string, img Image) string {
 			t.Fatal(err)
 		}
 	}
+	var imd desc
+	if img.Source != "" {
+		imd = copyLayout(t, img.Source, dir)
+	} else {
+		imd = syntheticImage(t, dir, img)
+	}
+	return attachTo(t, dir, img, idx, imd)
+}
+
+// copyLayout copies a layout's blobs into dir and returns its first
+// manifest's descriptor.
+func copyLayout(t testing.TB, src, dir string) desc {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(src, "index.json")) // #nosec G304 -- a test directory
+	if err != nil {
+		t.Fatal(err)
+	}
+	var si index
+	if err := json.Unmarshal(b, &si); err != nil || len(si.Manifests) == 0 {
+		t.Fatalf("%s: no manifest in index.json (%v)", src, err)
+	}
+	blobs, err := os.ReadDir(filepath.Join(src, "blobs", "sha256"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "blobs", "sha256"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range blobs {
+		to := filepath.Join(dir, "blobs", "sha256", e.Name())
+		if _, err := os.Stat(to); err == nil {
+			continue
+		}
+		in, err := os.ReadFile(filepath.Join(src, "blobs", "sha256", e.Name())) // #nosec G304 -- a test directory
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(to, in, 0o600); err != nil { // #nosec G703 -- a test directory
+			t.Fatal(err)
+		}
+	}
+	m := si.Manifests[0]
+	return desc{MediaType: m.MediaType, Size: m.Size, Digest: m.Digest}
+}
+
+// syntheticImage writes a one-layer image of img's seed.
+func syntheticImage(t testing.TB, dir string, img Image) desc {
+	t.Helper()
 	layer := blob(t, dir, []byte("layer of "+img.Seed))
 	diff := "sha256:" + hexSum([]byte("layer of "+img.Seed))
 	cfg := blob(t, dir, mustJSON(t, map[string]any{
@@ -351,6 +405,13 @@ func AddImage(t testing.TB, dir string, img Image) string {
 	})
 	imd := blob(t, dir, im)
 	imd.MediaType = mediaManifest
+	return imd
+}
+
+// attachTo adds the image imd to the layout's index with what img
+// attaches to it, and returns its digest.
+func attachTo(t testing.TB, dir string, img Image, idx index, imd desc) string {
+	t.Helper()
 	d := imd.Digest
 	entry := imd
 	switch img.Mode {
@@ -377,7 +438,7 @@ func AddImage(t testing.TB, dir string, img Image) string {
 		}
 		if img.Mode == Referrer {
 			m["artifactType"] = artifactType
-			m["subject"] = desc{MediaType: mediaManifest, Size: imd.Size, Digest: d}
+			m["subject"] = desc{MediaType: imd.MediaType, Size: imd.Size, Digest: d}
 		}
 		md := blob(t, dir, mustJSON(t, m))
 		md.MediaType = mediaManifest

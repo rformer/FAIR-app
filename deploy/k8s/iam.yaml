@@ -101,6 +101,18 @@ spec:
             matchLabels: { app.kubernetes.io/name: gateway }
       ports: [{ port: 8443, protocol: TCP }]
 ---
+# F-014 T-18c (design §3.6 "Migrator credentials"): the migration Job and the
+# emergency break-glass Job (breakglass-emergency.yaml) run as their own
+# ServiceAccount, bound to their own OpenBao role (fair-iam-migrate); the
+# long-running iam and iam-worker pods (ServiceAccount iam) can never read
+# the migrator's password (iam-db-migrator).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: iam-migrate
+  namespace: fair-platform
+automountServiceAccountToken: false
+---
 # F-001 T-02b: schema migrations and release catalog, run before each rollout
 # (the F-014 chart runs it as a pre-install/pre-upgrade hook). Same image and
 # hardening as the service; it holds only the migrator's password.
@@ -118,7 +130,7 @@ spec:
       labels: { app.kubernetes.io/name: iam-migrate, app.kubernetes.io/part-of: fair-platform }
     spec:
       restartPolicy: Never
-      serviceAccountName: iam
+      serviceAccountName: iam-migrate
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true

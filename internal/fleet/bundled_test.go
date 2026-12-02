@@ -414,7 +414,7 @@ func TestBundledManifests(t *testing.T) {
 	db := bundled["Cluster/fair-data/fair-db"]
 	if dig(db, "spec", "postgresql", "parameters", "ssl_min_protocol_version") != "TLSv1.2" || dig(db, "spec", "postgresUID") != float64(65532) ||
 		dig(db, "spec", "postgresGID") != float64(65532) || dig(db, "spec", "certificates", "serverTLSSecret") == nil ||
-		!strings.HasPrefix(fmt.Sprint(dig(db, "spec", "imageName")), DefaultRegistry+"/fair-postgres@sha256:") {
+		!strings.HasPrefix(fmt.Sprint(dig(db, "spec", "imageName")), DefaultRegistry+"/fair-postgres:"+PostgresMajor+"@sha256:") {
 		t.Errorf("Cluster fair-db: %v", dig(db, "spec"))
 	}
 	if hba := anyStrings(dig(db, "spec", "postgresql", "pg_hba")); len(hba) < 2 || hba[0] != "hostnossl all all 0.0.0.0/0 reject" || hba[1] != "hostnossl all all ::/0 reject" {

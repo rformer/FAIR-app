@@ -64,6 +64,12 @@ func (e *Env) credentials(ctx context.Context) (credentials.Summary, error) {
 		return credentials.Summary{}, err
 	}
 	d := e.Decisions
+	if d.Dependencies.OpenBao.Bundled {
+		// The custodian paths are refused before anything is generated.
+		if err := e.checkBundledOpenBao(ctx); err != nil {
+			return credentials.Summary{}, err
+		}
+	}
 	if err := e.namespaces(ctx); err != nil {
 		return credentials.Summary{}, err
 	}
@@ -79,6 +85,13 @@ func (e *Env) credentials(ctx context.Context) (credentials.Summary, error) {
 		all := true
 		for _, l := range g.Entries {
 			all = all && l.Store == credentials.StoreSecret
+		}
+		// The bundled Keycloak's client secret is iam's copy (the IdP's
+		// client secret in iam's secrets directory, OpenBao's with that key
+		// store): it waits for pass 2, after the key store (F-014 T-18c).
+		// Keycloak itself starts with the chart, after both passes.
+		if g.Name == "keycloak-client" && d.KeyStore.Kind == "openbao" && d.IDP.Kind == "keycloak" {
+			all = false
 		}
 		if all {
 			first = append(first, g)
@@ -235,6 +248,11 @@ func (e *Env) dependencies(ctx context.Context) error {
 	}
 	if dep.Keycloak.Bundled {
 		if err := e.keystore(ctx); err != nil {
+			return err
+		}
+	}
+	if dep.OpenBao.Bundled {
+		if err := e.bundledOpenBao(ctx, true); err != nil {
 			return err
 		}
 	}

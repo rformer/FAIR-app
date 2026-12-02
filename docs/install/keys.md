@@ -112,6 +112,38 @@ A key directory made before F-002 has no `audit/`, one made before F-003 no `ris
 
 4. **Delete `./fair-keys`.** The store now holds the only copy.
 
+### The migration's own role
+
+The `iam-migrate` Job and the emergency break-glass Job (`deploy/k8s/breakglass-emergency.yaml`) run as the ServiceAccount `iam-migrate`, bound to the OpenBao role `fair-iam-migrate` (`policy-iam-migrate.hcl`), the only role that reads the migrator's password (`secret/fair/platform/iam-db-migrator`). The long-running `iam` and `iam-worker` pods run as `iam`, whose policy does not name it, and with Kubernetes Secrets no long-running pod mounts `iam-db-migrator` (F-014 T-18c, `TestMigratorOnlyForJobs`). A hand-configured store binds the role like the others:
+
+```sh
+bao policy write fair-iam-migrate deploy/k8s/keys/openbao/policy-iam-migrate.hcl
+bao write auth/kubernetes/role/fair-iam-migrate bound_service_account_names=iam-migrate \
+  bound_service_account_namespaces=fair-platform audience=openbao token_policies=fair-iam-migrate token_ttl=10m
+```
+
+With OpenBao, run the emergency break-glass Job with its agent: `kubectl patch --local -f deploy/k8s/breakglass-emergency.yaml --type strategic --patch-file deploy/k8s/keys/openbao/breakglass-emergency.yaml -o yaml | kubectl -n fair-platform create -f -` (fill in its placeholders first, the agent image being the release's OpenBao).
+
+### The bundled OpenBao: initialization and unsealing
+
+With `dependencies.openbao.bundled` (F-014 T-18c, D-OQ9) `fairctl install` initializes OpenBao as `dependencies.openbao.unseal` says (docs/formats/fair-install-decisions-v1.md):
+
+- **Shamir shares.** Each unseal key share is written to its custodian path as a new file, mode 0600, and nowhere else: never printed, logged or recorded. The install refuses a custodian path whose file exists or whose directory is open to group or others. fairctl unseals the three servers itself during the install.
+- **KMS seal.** The seal stanza and its credential files become the Secrets `openbao-seal` and `openbao-seal-credentials` in namespace `openbao` (the StatefulSet mounts them), with the egress rule `openbao-egress-kms`; OpenBao unseals itself. The recovery key shares go to their custodian paths like Shamir shares.
+
+OpenBao's root token exists only in fairctl's memory while it runs and is revoked when it ends; a resumed install generates a short-lived one from the custodian files (`sys/generate-root`) and revokes it too. To administer OpenBao later, the custodians generate a root token the same way and revoke it afterwards.
+
+**Unsealing after a restart (Shamir).** An OpenBao server that restarts (a node drain, an upgrade, a crash) comes back sealed and is not ready; the platform's agents keep serving their last rendered files until their tokens expire, then their pods fail to refresh. Threshold custodians unseal each sealed server:
+
+```sh
+kubectl -n openbao get pods -l app.kubernetes.io/name=openbao   # sealed servers are not ready
+kubectl -n openbao port-forward pod/openbao-1 8200:8200 &
+export BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=openbao-ca.crt   # the CA: kubectl -n fair-platform get configmap openbao-ca
+bao operator unseal    # each custodian in turn, typing their share (never on the command line)
+```
+
+Repeat for every sealed server. Each share stays on its custodian's media; never copy shares together onto one machine or into the cluster.
+
 ## Rotating
 
 Work on a copy of the key directory, taken from the store. Rotation adds a key; the old one keeps verifying until its tokens have expired.

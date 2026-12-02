@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -460,5 +461,52 @@ func TestOutput(t *testing.T) {
 	}
 	if _, err := o.Prompt(bufio.NewReader(strings.NewReader("")), "Proceed?", []string{"yes", "no"}, "no"); !errors.Is(err, ErrNoAnswer) {
 		t.Fatalf("EOF: %v", err)
+	}
+}
+
+// F-014 T-18c (design §3.6, D-OQ9): the bundled OpenBao's unseal decision,
+// as the format document shows it, and its refusals.
+func TestDecisionsOpenBaoUnseal(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(docs, "fair-install-decisions-v1.md")) // #nosec G304 -- a test file
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := strings.ReplaceAll(string(b), "\r\n", "\n")
+	m := regexp.MustCompile("(?s)```yaml\n(dependencies:\n  openbao:\n.*?)```").FindStringSubmatch(doc)
+	if m == nil {
+		t.Fatal("no unseal example in fair-install-decisions-v1.md")
+	}
+	snippet := strings.TrimPrefix(m[1], "dependencies:\n")
+	base := exampleDecisions(t)
+	base = strings.Replace(base, "key_store:\n  kind: openbao\n  address: https://openbao.example.com:8200\n  ca_file: certs/openbao-ca.pem\n  token_file: secrets/openbao-admin-token\n", "key_store:\n  kind: openbao\n", 1)
+	with := func(openbao string) string {
+		return strings.Replace(base, "  openbao:\n    bundled: false\n", openbao, 1)
+	}
+	d, err := ParseDecisions([]byte(with(snippet)))
+	if err != nil {
+		t.Fatalf("the documented unseal example is refused: %v", err)
+	}
+	if u := d.Dependencies.OpenBao.Unseal; u.Method() != "shamir" || u.KeyShares().Shares != 3 || u.KeyShares().Threshold != 2 {
+		t.Fatalf("%+v", u)
+	}
+	for name, c := range map[string]struct{ openbao, field string }{
+		"none":           {"  openbao:\n    bundled: true\n", "dependencies.openbao.unseal"},
+		"both":           {"  openbao:\n    bundled: true\n    unseal:\n      shamir: {shares: 1, threshold: 1, custodians: [a]}\n      kms: {seal_file: s.hcl, egress_cidrs: [10.0.0.0/24], recovery: {shares: 1, threshold: 1, custodians: [b]}}\n", "dependencies.openbao.unseal"},
+		"threshold 1":    {"  openbao:\n    bundled: true\n    unseal:\n      shamir: {shares: 3, threshold: 1, custodians: [a, b, c]}\n", "dependencies.openbao.unseal.shamir.threshold"},
+		"too many":       {"  openbao:\n    bundled: true\n    unseal:\n      shamir: {shares: 11, threshold: 2, custodians: [a]}\n", "dependencies.openbao.unseal.shamir.shares"},
+		"paths":          {"  openbao:\n    bundled: true\n    unseal:\n      shamir: {shares: 3, threshold: 2, custodians: [a, b]}\n", "dependencies.openbao.unseal.shamir.custodians"},
+		"same path":      {"  openbao:\n    bundled: true\n    unseal:\n      shamir: {shares: 2, threshold: 2, custodians: [a, ./a]}\n", "dependencies.openbao.unseal.shamir.custodians[1]"},
+		"kms no egress":  {"  openbao:\n    bundled: true\n    unseal:\n      kms: {seal_file: s.hcl, recovery: {shares: 1, threshold: 1, custodians: [b]}}\n", "dependencies.openbao.unseal.kms.egress_cidrs"},
+		"brought unseal": {"  openbao:\n    bundled: false\n    unseal:\n      shamir: {shares: 1, threshold: 1, custodians: [a]}\n", "dependencies.openbao.unseal"},
+	} {
+		doc := with(c.openbao)
+		if name == "brought unseal" {
+			doc = strings.Replace(exampleDecisions(t), "  openbao:\n    bundled: false\n", c.openbao, 1)
+		}
+		_, err := ParseDecisions([]byte(doc))
+		var de *DecisionsError
+		if !errors.As(err, &de) || !slices.ContainsFunc(de.Problems, func(p Problem) bool { return p.Field == c.field }) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

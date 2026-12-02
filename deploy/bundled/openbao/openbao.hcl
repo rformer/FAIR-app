@@ -6,9 +6,10 @@
 # keys or root tokens, and fairctl enables only KV v2 and the auth methods
 # the platform needs: the SSH engine, Transit's chacha20-poly1305 and ed448
 # keys and PKCS#12 import run outside the Go FIPS module
-# (deploy/bundled/sources.json). Unseal: Shamir shares written by fairctl to
-# the custodian paths the install decisions name (D-OQ9); an auto-unseal
-# seal for a customer KMS is added with fairctl's provisioning.
+# (deploy/bundled/sources.json). Unseal (dependencies.openbao.unseal, D-OQ9,
+# F-014 T-18c): Shamir shares written by fairctl to the custodian paths the
+# install decisions name, or a customer KMS seal whose stanza fairctl adds
+# beside this file (Secret openbao-seal, seal.hcl).
 ui           = false
 cluster_name = "fair"
 

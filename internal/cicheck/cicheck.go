@@ -61,6 +61,9 @@ type Workflow struct {
 type Job struct {
 	If       string `yaml:"if"`
 	Uses     string `yaml:"uses"` // a reusable workflow
+	// ContinueOnError marks a job that runs but is not required (F-014
+	// T-18c: install-kind until T-18d makes it pass).
+	ContinueOnError bool `yaml:"continue-on-error"`
 	Strategy struct {
 		Matrix map[string]any `yaml:"matrix"`
 	} `yaml:"strategy"`
@@ -95,11 +98,12 @@ func (w *Workflow) MatrixValues(job, key string) []string {
 // CheckNames is the check name of every job that runs on pull requests: the
 // job's key, or "key (value)" for each value of a one-key matrix, or, for a
 // job calling a reusable workflow of this repository, "key / inner" for each
-// of its jobs. Jobs conditioned on pushes (bench) are left out.
+// of its jobs. Jobs conditioned on pushes (bench) and jobs marked
+// continue-on-error (running, not required) are left out.
 func (w *Workflow) CheckNames() []string {
 	var out []string
 	for name, j := range w.Jobs {
-		if strings.Contains(j.If, "github.event_name == 'push'") {
+		if strings.Contains(j.If, "github.event_name == 'push'") || j.ContinueOnError {
 			continue
 		}
 		if strings.HasPrefix(j.Uses, "./") {

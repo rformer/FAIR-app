@@ -2,6 +2,7 @@ package credentials
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -108,14 +109,7 @@ func named(list any, name string) map[string]any {
 // OpenBao key store; each role reads exactly its agents' entries; the
 // policies' roles are bound to the pods' ServiceAccounts.
 func TestAgentsMatchManifests(t *testing.T) {
-	var ref []map[string]any
-	files, _ := filepath.Glob(filepath.Join("..", "..", "deploy", "k8s", "*.yaml"))
-	for _, f := range files {
-		if filepath.Base(f) == "breakglass-emergency.yaml" { // run by hand, outside the chart (F-001 T-35)
-			continue
-		}
-		ref = append(ref, readYAMLDocs(t, f)...)
-	}
+	ref := referenceObjects(t)
 	// The credentials the plan puts in OpenBao with an OpenBao key store.
 	d := decisions(t, exampleDoc(t))
 	d.Scanner.Access = "grant"
@@ -155,7 +149,7 @@ func TestAgentsMatchManifests(t *testing.T) {
 		}
 	}
 	covered := map[string]bool{}
-	for _, a := range Agents {
+	for _, a := range append(slices.Clone(Agents), EmergencyAgent) {
 		kind, name, _ := strings.Cut(a.Workload, "/")
 		covered[a.Workload] = true
 		var w map[string]any
@@ -197,19 +191,25 @@ func TestAgentsMatchManifests(t *testing.T) {
 		}
 	}
 	// The sidecars swap each of those volumes for the agent's render.
-	for _, p := range readYAMLDocs(t, filepath.Join(openbaoDir, "sidecars.yaml")) {
+	patches := readYAMLDocs(t, filepath.Join(openbaoDir, "sidecars.yaml"))
+	patches = append(patches, readYAMLDocs(t, filepath.Join(openbaoDir, "breakglass-emergency.yaml"))...)
+	all := append(slices.Clone(Agents), EmergencyAgent)
+	for _, p := range patches {
 		if p["kind"] == "NetworkPolicy" {
 			continue
 		}
 		wl := p["kind"].(string) + "/" + at(p, "metadata", "name").(string)
-		i := slices.IndexFunc(Agents, func(a Agent) bool { return a.Workload == wl })
+		i := slices.IndexFunc(all, func(a Agent) bool { return a.Workload == wl })
 		if i < 0 {
 			t.Errorf("sidecars.yaml patches %s, which has no agent", wl)
 			continue
 		}
 		spec := at(p, "spec", "template", "spec")
 		agent := named(at(spec, "initContainers"), "openbao-agent")
-		for _, pv := range Agents[i].Platform {
+		if !slices.Contains(at(agent, "command").([]any), any("-config=/etc/openbao/"+all[i].Config+".hcl")) {
+			t.Errorf("%s: the agent does not run %s.hcl", wl, all[i].Config)
+		}
+		for _, pv := range all[i].Platform {
 			v := named(at(spec, "volumes"), pv.Volume)
 			if _, null := v["secret"]; !null || v["secret"] != nil || at(v, "emptyDir", "medium") != "Memory" {
 				t.Errorf("%s: volume %s is not replaced by an in-memory emptyDir: %v", wl, pv.Volume, v)
@@ -238,6 +238,132 @@ func TestAgentsMatchManifests(t *testing.T) {
 			t.Errorf("policy %s:\n%s", r.Name, pol)
 		}
 	}
+}
+
+// referenceObjects are deploy/k8s's objects, the hand-run emergency
+// break-glass Job included.
+func referenceObjects(t *testing.T) []map[string]any {
+	t.Helper()
+	var ref []map[string]any
+	files, _ := filepath.Glob(filepath.Join("..", "..", "deploy", "k8s", "*.yaml"))
+	for _, f := range files {
+		ref = append(ref, readYAMLDocs(t, f)...)
+	}
+	return ref
+}
+
+// TestMigratorOnlyForJobs (F-014 T-18c; design §3.6 "Migrator
+// credentials"): the database migrator's password (iam-db-migrator) is
+// readable only by the migration's role and ServiceAccount, which only the
+// iam-migrate and emergency break-glass Jobs run as. No long-running pod's
+// OpenBao role reads it, no long-running pod mounts it (as a Secret volume,
+// a projected source or an environment reference), and no long-running pod
+// runs as the migration's ServiceAccount.
+func TestMigratorOnlyForJobs(t *testing.T) {
+	const migrator = "iam-db-migrator"
+	migratorPath := PlatformPath(migrator)
+	all := append(slices.Clone(Agents), EmergencyAgent)
+	for _, a := range all {
+		reads := slices.Contains(RolePaths(a.Role), migratorPath)
+		switch {
+		case a.LongRunning() && reads:
+			t.Errorf("%s (long-running) runs as role fair-%s, which reads %s", a.Workload, a.Role, migratorPath)
+		case a.LongRunning() && a.ServiceAccount == MigratorRole:
+			t.Errorf("%s (long-running) runs as the migration's ServiceAccount", a.Workload)
+		case !a.LongRunning() && slices.ContainsFunc(a.Platform, func(v PlatformVolume) bool { return v.Secret == migrator }) && a.Role != MigratorRole:
+			t.Errorf("%s renders the migrator's password as role fair-%s", a.Workload, a.Role)
+		}
+	}
+	// Only the migration's role reads it, and that role is bound to the
+	// migration's ServiceAccount alone.
+	for _, r := range Roles() {
+		if slices.Contains(RolePaths(r.Name), migratorPath) != (r.Name == MigratorRole) {
+			t.Errorf("role fair-%s: reads %s = %v", r.Name, migratorPath, r.Name != MigratorRole)
+		}
+		if r.Name == MigratorRole && r.ServiceAccount != MigratorRole {
+			t.Errorf("role fair-%s is bound to ServiceAccount %s", r.Name, r.ServiceAccount)
+		}
+		if r.Name != MigratorRole && r.ServiceAccount == MigratorRole {
+			t.Errorf("role fair-%s is bound to the migration's ServiceAccount", r.Name)
+		}
+	}
+	if !strings.Contains(Policy(MigratorRole), migratorPath) {
+		t.Errorf("policy fair-%s does not read %s", MigratorRole, migratorPath)
+	}
+	for _, r := range Roles() {
+		if r.Name != MigratorRole && strings.Contains(Policy(r.Name), migrator) {
+			t.Errorf("policy fair-%s names %s", r.Name, migrator)
+		}
+	}
+	// The reference manifests (Kubernetes Secrets): only Jobs mount it, and
+	// only pods of the migration's ServiceAccount.
+	jobs := 0
+	for _, o := range referenceObjects(t) {
+		kind, _ := o["kind"].(string)
+		spec := at(o, "spec", "template", "spec")
+		if spec == nil {
+			continue
+		}
+		name := kind + "/" + at(o, "metadata", "name").(string)
+		sa, _ := at(spec, "serviceAccountName").(string)
+		mounts := mountsSecret(spec, migrator)
+		switch {
+		case kind != "Job" && mounts:
+			t.Errorf("%s (long-running) mounts %s", name, migrator)
+		case kind != "Job" && sa == MigratorRole:
+			t.Errorf("%s (long-running) runs as ServiceAccount %s", name, MigratorRole)
+		case kind == "Job" && mounts && sa != MigratorRole:
+			t.Errorf("%s mounts %s as ServiceAccount %s", name, migrator, sa)
+		case kind == "Job" && mounts:
+			jobs++
+		}
+	}
+	if jobs != 2 {
+		t.Errorf("%d Jobs mount %s, want the migration and the emergency break-glass", jobs, migrator)
+	}
+	// The OpenBao patches: only the Jobs' render it.
+	patches := readYAMLDocs(t, filepath.Join(openbaoDir, "sidecars.yaml"))
+	patches = append(patches, readYAMLDocs(t, filepath.Join(openbaoDir, "breakglass-emergency.yaml"))...)
+	for _, p := range patches {
+		if kind := p["kind"]; kind != "NetworkPolicy" && kind != "Job" && strings.Contains(fmt.Sprint(p), migrator) {
+			t.Errorf("%s/%v renders %s", kind, at(p, "metadata", "name"), migrator)
+		}
+	}
+}
+
+// mountsSecret reports whether a pod spec reaches a Secret: a volume, a
+// projected source, or an environment reference.
+func mountsSecret(spec any, secret string) bool {
+	vols, _ := at(spec, "volumes").([]any)
+	for _, v := range vols {
+		if at(v, "secret", "secretName") == secret {
+			return true
+		}
+		srcs, _ := at(v, "projected", "sources").([]any)
+		for _, s := range srcs {
+			if at(s, "secret", "name") == secret {
+				return true
+			}
+		}
+	}
+	for _, list := range []string{"containers", "initContainers"} {
+		cs, _ := at(spec, list).([]any)
+		for _, c := range cs {
+			envs, _ := at(c, "env").([]any)
+			for _, e := range envs {
+				if at(e, "valueFrom", "secretKeyRef", "name") == secret {
+					return true
+				}
+			}
+			froms, _ := at(c, "envFrom").([]any)
+			for _, f := range froms {
+				if at(f, "secretRef", "name") == secret {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // The first IdP's client secret is in iam's secrets directory

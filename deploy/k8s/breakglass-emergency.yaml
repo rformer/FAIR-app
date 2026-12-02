@@ -5,9 +5,18 @@
 # (like iam-migrate, whose network policy it shares through its label),
 # enables break-glass for at most 24 hours, is audited critical with the
 # operator's name, and notifies every channel. The Kubernetes API audit log
-# records who created it.
+# records who created it. It runs as the migration's ServiceAccount
+# (iam-migrate, F-014 T-18c), never as iam's.
 #
 #   kubectl -n fair-platform create -f breakglass-emergency.yaml
+#
+# With the OpenBao key store the migrator's password comes from OpenBao
+# through the migration's agent (role fair-iam-migrate): merge the generated
+# patch deploy/k8s/keys/openbao/breakglass-emergency.yaml in first,
+#
+#   kubectl patch --local -f breakglass-emergency.yaml --type strategic \
+#     --patch-file keys/openbao/breakglass-emergency.yaml -o yaml \
+#     | kubectl -n fair-platform create -f -
 #   kubectl -n fair-platform logs -f job/iam-breakglass-emergency   # the enrollment code, once
 #   kubectl -n fair-platform delete job iam-breakglass-emergency    # after the holder enrolled
 apiVersion: batch/v1
@@ -23,7 +32,7 @@ spec:
     metadata:
       labels: { app.kubernetes.io/name: iam-migrate, app.kubernetes.io/part-of: fair-platform }
     spec:
-      serviceAccountName: iam
+      serviceAccountName: iam-migrate
       automountServiceAccountToken: false
       restartPolicy: Never
       securityContext:

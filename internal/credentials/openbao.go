@@ -56,6 +56,25 @@ func NewOpenBao(address, caFile, tokenFile string) (*OpenBao, error) {
 	return newOpenBao(u, tok, tr), nil
 }
 
+// NewOpenBaoToken is NewOpenBao with the CA and the token in memory: the
+// bundled OpenBao through fairctl's port-forward, with the token fairctl
+// holds while it runs (F-014 T-18c).
+func NewOpenBaoToken(address string, ca []byte, token string) (*OpenBao, error) {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") {
+		return nil, errors.New("credentials: the OpenBao address is an https URL with no path")
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(ca) {
+		return nil, errors.New("credentials: the OpenBao CA holds no certificate")
+	}
+	if token == "" {
+		return nil, errors.New("credentials: no OpenBao token")
+	}
+	tr := &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}, ForceAttemptHTTP2: true}
+	return newOpenBao(u, token, tr), nil
+}
+
 func newOpenBao(u *url.URL, token string, tr http.RoundTripper) *OpenBao {
 	return &OpenBao{addr: u, mount: KVMount, token: token, client: &http.Client{
 		Transport: tr, Timeout: 30 * time.Second,

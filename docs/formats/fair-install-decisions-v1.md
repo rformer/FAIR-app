@@ -28,9 +28,26 @@ F-014 T-12 (design §3.4, AC-14). `fairctl install -decisions FILE` and `fairctl
 | `registry` | the private registry holding the images |
 | `key_store` | `kind`: `kubernetes-secrets` or `openbao` (brought: `address`, `ca_file`, `token_file`; bundled: none) |
 | `tls` | `issuer`: `installation-ca` (default), `cert-manager` (`cert_manager_issuer`) or `files` (`ca_file`, `cert_file`, `key_file`) |
-| `dependencies` | `postgres`, `nats`, `object_store`, `keycloak`, `openbao`, `collector`: `bundled: true`, or the brought dependency's endpoint and credential files (below) |
+| `dependencies` | `postgres`, `nats`, `object_store`, `keycloak`, `openbao`, `collector`: `bundled: true`, or the brought dependency's endpoint and credential files (below); the bundled `openbao` also takes `unseal` (below) |
 
 Brought dependencies: `postgres` (`host`, `port`, `database`, `admin_user`, `admin_password_file`, `ca_file`; the administrative connection is used only to bootstrap the roles), `nats` (`url` `tls://` or `nats://`, `ca_file`, `credentials_file`), `object_store` (`endpoint` https, `region`, `access_key_file`, `secret_key_file`, `ca_file`, `create_buckets`); for both forms `audit_bucket`, `report_bucket` and, where F-002 requires it, `worm_bucket`. `collector` brought: an optional `endpoint`. Air-gapped installations refuse public addresses.
+
+The bundled OpenBao (`dependencies.openbao.bundled: true`, `key_store.kind: openbao`; F-014 T-18c, design §3.6, D-OQ9) needs `unseal`, exactly one of:
+- `shamir`: `shares` (1 to 10), `threshold` (2 to `shares`; 1 only with a single share) and `custodians`, one output path per share. `fairctl install` initializes OpenBao and writes each unseal key share to its custodian path as a new file, mode 0600, never printing or logging one. The install is refused if a custodian file already exists or its directory is accessible to anyone but its owner (POSIX mode bits: none for group or others). Keep the shares apart (removable media, one per custodian): after an OpenBao server restarts, `threshold` custodians unseal it (docs/install/keys.md).
+- `kms`: auto-unseal through the customer's KMS or HSM: `seal_file` (an HCL file holding one `seal` block, which refers to its credentials as `/openbao/seal/<file name>`), `credential_files` (at most 8, mounted at `/openbao/seal/<file name>`), `egress_cidrs` (1 to 8 IPv4 ranges, OpenBao's only egress beyond its peers; private ones when air-gapped) and `recovery` (`shares`, `threshold`, `custodians` as above, for the recovery keys).
+
+fairctl keeps OpenBao's root token in memory only and revokes it when the command ends; a resumed install generates a short-lived one from the custodian files (`sys/generate-root`) and revokes it likewise.
+
+```yaml
+dependencies:
+  openbao:
+    bundled: true
+    unseal:
+      shamir:
+        shares: 3
+        threshold: 2
+        custodians: [/media/custodian-a/fair-unseal-1, /media/custodian-b/fair-unseal-2, /media/custodian-c/fair-unseal-3]
+```
 
 ## Example
 ```yaml

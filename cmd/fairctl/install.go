@@ -28,6 +28,10 @@ type Provisioning struct {
 	DB         installrun.Database
 	Cluster    installrun.ClusterAttester
 	ConfigMaps installer.ConfigMaps
+	// Close ends the provisioning's hold on the cluster when the command
+	// ends (F-014 T-18c: the bundled OpenBao's root token revoked); nil
+	// for none.
+	Close func(context.Context) error
 }
 
 // provision returns the provisioning for an install. Until T-18b fills it
@@ -204,6 +208,11 @@ func installCmd(e *env, args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	err = installrun.Install(ctx, steps, r, *resume)
+	if prov.Close != nil {
+		if cerr := prov.Close(context.WithoutCancel(ctx)); cerr != nil {
+			out.Fact("warning", "ending the provisioning: "+cerr.Error())
+		}
+	}
 	if err != nil {
 		return installFailure(ctx, out, name, r, err)
 	}

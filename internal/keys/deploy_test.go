@@ -292,8 +292,15 @@ func TestDeployManifests(t *testing.T) {
 			sc := at(agent, "securityContext")
 			if at(agent, "restartPolicy") != "Always" || !strings.Contains(img, "@sha256:") || at(sc, "runAsNonRoot") != true ||
 				at(sc, "readOnlyRootFilesystem") != true || at(sc, "allowPrivilegeEscalation") != false || at(sc, "runAsUser") != 65532 ||
-				fmt.Sprint(at(sc, "capabilities", "drop")) != "[ALL]" || at(agent, "startupProbe") == nil {
+				fmt.Sprint(at(sc, "capabilities", "drop")) != "[ALL]" {
 				t.Errorf("%s: agent sidecar %v", svc, agent)
+			}
+			// The first render happens before the service starts: an init
+			// agent that renders once and exits (F-014 T-18c).
+			first := named(at(spec, "initContainers"), "openbao-agent-init")
+			if first == nil || at(first, "restartPolicy") != nil || !strings.Contains(fmt.Sprint(at(first, "command")), "-exit-after-auth") ||
+				at(first, "securityContext", "readOnlyRootFilesystem") != true {
+				t.Errorf("%s: no first-render agent %v", svc, first)
 			}
 			if c := fmt.Sprint(at(agent, "command")); !strings.Contains(c, "/etc/openbao/"+svc+".hcl") {
 				t.Errorf("%s: agent command %s", svc, c)

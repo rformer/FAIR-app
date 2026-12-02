@@ -355,7 +355,7 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 				names = append(names, s)
 			}
 			leaf(NSData, "fair-db-server-tls", LeafSpec{CommonName: "fair-db-rw." + NSData + ".svc", DNSNames: append(names, local...), IPs: []string{"127.0.0.1"}, Server: true})
-			caOnly(NSData, "fair-db-ca", "the bundled PostgreSQL (CloudNativePG serverCASecret)")
+			caOnly(NSData, "fair-db-server-ca", "the bundled PostgreSQL (CloudNativePG serverCASecret)")
 			caOnly(NSPlatform, "db-ca", "the services' connections to the bundled PostgreSQL (PGSSLROOTCERT)")
 			leaf(NSData, "cnpg-webhook-cert", LeafSpec{CommonName: "cnpg-webhook-service." + NSData + ".svc", DNSNames: svc("cnpg-webhook-service", NSData), Server: true})
 		}

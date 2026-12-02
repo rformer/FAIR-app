@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -63,6 +64,9 @@ func (e *Env) Database(ctx context.Context) error {
 		if err := e.check(); err != nil {
 			return err
 		}
+		if err := e.openBao(ctx); err != nil {
+			return err
+		}
 		dial := e.DB
 		if dial == nil {
 			dial = pgxDial
@@ -83,7 +87,7 @@ func (e *Env) Database(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if ca, err = secretData(ctx, e.Cluster, credentials.NSData, "fair-db-ca", "ca.crt"); err != nil {
+			if ca, err = secretData(ctx, e.Cluster, credentials.NSData, "fair-db-server-ca", "ca.crt"); err != nil {
 				return err
 			}
 			addr, user, password, database, server = a, string(su["username"]), string(su["password"]), "fair", "localhost"
@@ -123,6 +127,9 @@ func (e *Env) Database(ctx context.Context) error {
 // database through a port-forward kept open for the process, or the
 // brought one. TLS verify-full.
 func (e *Env) MigratorConn(ctx context.Context) (*pgx.Conn, error) {
+	if err := e.openBao(ctx); err != nil {
+		return nil, err
+	}
 	pws, err := credentials.RolePasswords(ctx, credentials.Stores{Secrets: e.Cluster, KV: e.KV})
 	if err != nil {
 		return nil, err
@@ -135,7 +142,7 @@ func (e *Env) MigratorConn(ctx context.Context) (*pgx.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		if ca, err = secretData(ctx, e.Cluster, credentials.NSData, "fair-db-ca", "ca.crt"); err != nil {
+		if ca, err = secretData(ctx, e.Cluster, credentials.NSData, "fair-db-server-ca", "ca.crt"); err != nil {
 			return nil, err
 		}
 		addr, database, server = a, "fair", "localhost"
@@ -215,6 +222,9 @@ func (e *Env) Provision(ctx context.Context) error {
 	if err := e.check(); err != nil {
 		return err
 	}
+	if err := e.openBao(ctx); err != nil {
+		return err
+	}
 	if err := e.stores(ctx); err != nil {
 		return err
 	}
@@ -274,7 +284,22 @@ func (e *Env) streams(ctx context.Context) error {
 	}
 	defer closeJS()
 	for _, c := range cfgs {
-		name, err := js.Ensure(ctx, c)
+		// A freshly started bundled NATS enables JetStream for the
+		// platform's account a moment after it accepts connections
+		// (err_code 10039): retried until the timeout (F-014 T-18c).
+		var name string
+		err := e.retry(ctx, "a JetStream stream", func() error {
+			var err error
+			name, err = js.Ensure(ctx, c)
+			if err != nil && !strings.Contains(err.Error(), "err_code=10039") {
+				return backoffStop{err}
+			}
+			return err
+		})
+		var stop backoffStop
+		if errors.As(err, &stop) {
+			return stop.err
+		}
 		if err != nil {
 			return err
 		}
@@ -282,6 +307,11 @@ func (e *Env) streams(ctx context.Context) error {
 	}
 	return nil
 }
+
+// backoffStop ends a retry at once with its error.
+type backoffStop struct{ err error }
+
+func (b backoffStop) Error() string { return b.err.Error() }
 
 // --- step 7: the chart -----------------------------------------------------
 

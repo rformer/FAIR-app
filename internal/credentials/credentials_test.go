@@ -140,7 +140,7 @@ func TestBundledInstallDeliversEveryManifestSecret(t *testing.T) {
 		"fair-platform/posture-tls", "fair-platform/gateway-tls", "fair-platform/gateway-ca", "fair-platform/posture-scanner-tls",
 		"fair-platform/db-ca", "fair-platform/posture-export-key", "fair-platform/posture-nats", "fair-platform/iam-worker-nats",
 		"fair-platform/audit-store", "fair-platform/report-store", "fair-platform/nats-auth", "fair-platform/nats-tls", "fair-platform/otelcol-tls",
-		"fair-data/fair-db-superuser", "fair-data/fair-db-ca", "fair-data/fair-db-server-tls", "fair-data/cnpg-webhook-cert", "fair-data/keycloak-db",
+		"fair-data/fair-db-superuser", "fair-data/fair-db-server-ca", "fair-data/fair-db-server-tls", "fair-data/cnpg-webhook-cert", "fair-data/keycloak-db",
 		"fair-objects/versitygw-root", "fair-objects/versitygw-tls",
 		"fair-identity/keycloak-admin", "fair-identity/keycloak-client", "fair-identity/keycloak-db", "fair-identity/keycloak-db-ca",
 	}

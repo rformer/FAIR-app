@@ -59,7 +59,7 @@ var Agents = []Agent{
 		Platform: []PlatformVolume{{"tls", "iam-tls"}}},
 	{Config: "iam-worker", Workload: "Deployment/iam-worker", Role: "iam", ServiceAccount: "iam",
 		Platform: []PlatformVolume{{"db", "iam-db-app"}, {"nats", "iam-worker-nats"}, {"db-ca", "db-ca"}}},
-	{Config: "iam-migrate", Workload: "Job/iam-migrate", Role: "iam", ServiceAccount: "iam",
+	{Config: "iam-migrate", Workload: "Job/iam-migrate", Role: MigratorRole, ServiceAccount: MigratorRole,
 		Platform: []PlatformVolume{{"migrator", "iam-db-migrator"}, {"db-ca", "db-ca"}}},
 	{Config: "posture", Workload: "Deployment/posture", Role: "posture", ServiceAccount: "posture", KeysService: keys.Posture,
 		Platform: []PlatformVolume{{"tls", "posture-tls"}, {"db", "posture-db-app"}, {"db-ca", "db-ca"}, {"nats", "posture-nats"}, {"export-key", "posture-export-key"}}},
@@ -75,6 +75,26 @@ var Agents = []Agent{
 		Platform: []PlatformVolume{{"tls", "integrate-tls"}, {"db", "integrate-db-app"}, {"db-ca", "db-ca"}, {"gateway-ca", "gateway-ca"}}},
 	{Config: "engine-gate", Workload: "Deployment/engine", Role: "engine-gate", ServiceAccount: "engine", KeysService: keys.EngineGate},
 }
+
+// MigratorRole is the migration's OpenBao role and ServiceAccount (F-014
+// T-18c; design §3.6 "Migrator credentials"): the iam-migrate Job and the
+// emergency break-glass Job (EmergencyAgent) run as it, and only its policy
+// reads the migrator's password; the long-running iam and iam-worker pods
+// run as iam.
+const MigratorRole = "iam-migrate"
+
+// EmergencyAgent is the agent of the emergency break-glass Job
+// (deploy/k8s/breakglass-emergency.yaml, F-001 T-35), applied by hand
+// outside the chart: with the OpenBao key store it renders the migrator's
+// password with the migration's configuration and role. Its patch is
+// deploy/k8s/keys/openbao/breakglass-emergency.yaml, not part of
+// sidecars.yaml (the chart has no such Job).
+var EmergencyAgent = Agent{Config: "iam-migrate", Workload: "Job/iam-breakglass-emergency", Role: MigratorRole, ServiceAccount: MigratorRole,
+	Platform: []PlatformVolume{{"migrator", "iam-db-migrator"}, {"db-ca", "db-ca"}}}
+
+// LongRunning reports whether an agent's workload runs continuously (a
+// Deployment), unlike a Job that runs once.
+func (a Agent) LongRunning() bool { return !strings.HasPrefix(a.Workload, "Job/") }
 
 // Role is an OpenBao role the agents authenticate as: bound to one
 // ServiceAccount of fair-platform, its policy fair-<Name>.
@@ -227,6 +247,7 @@ func OpenBaoFiles() map[string]string {
 		out["policy-"+r.Name+".hcl"] = Policy(r.Name)
 	}
 	out["sidecars.yaml"] = SidecarsYAML()
+	out["breakglass-emergency.yaml"] = emergencyHeader + EmergencyAgent.patch(emergencyAgentImage)
 	out["kustomization.yaml"] = Kustomization()
 	return out
 }
@@ -246,24 +267,80 @@ const sidecarsHeader = `# Generated from internal/credentials.Agents (F-001 T-41
 # Secrets, which these patches turn into in-memory emptyDirs (secret: null),
 # so the containers read the same files at the same paths; it refreshes
 # them every minute. The containers start once the first render is done
-# (startupProbe). A pod restart drops entries removed from OpenBao. The
+# (the init container openbao-agent-init renders once and exits; F-014
+# T-18c). A pod restart drops entries removed from OpenBao. The
 # service's environment is the same as with secret-mounts.yaml.
 # Strategic-merge patches, as there. Each pod's egress to OpenBao is its
 # own policy (*-egress-openbao); the migration Job's is a hook like the Job.
 `
+
+const emergencyHeader = `# Generated from internal/credentials.EmergencyAgent (F-014 T-18c; design
+# §3.6 "Migrator credentials"): the OpenBao Agent of the emergency
+# break-glass Job (deploy/k8s/breakglass-emergency.yaml, F-001 T-35), a
+# strategic-merge patch applied by hand with the Job, outside the chart:
+#
+#   kubectl patch --local -f deploy/k8s/breakglass-emergency.yaml --type strategic \
+#     --patch-file deploy/k8s/keys/openbao/breakglass-emergency.yaml -o yaml \
+#     | kubectl -n fair-platform create -f -
+#
+# It runs the migration's agent configuration (iam-migrate.hcl, role
+# fair-iam-migrate, ServiceAccount iam-migrate), which renders the
+# migrator's password and the database CA; the Job's pods carry the
+# migration's label, so iam-migrate-egress-openbao lets them reach OpenBao.
+# The agent is the release's OpenBao image, like the Job's own image a
+# placeholder filled in by hand (the digest the release's iam-migrate Job's
+# agent runs).
+`
+
+// emergencyAgentImage is the emergency Job's agent image placeholder.
+const emergencyAgentImage = "ghcr.io/rformer/fair-openbao:REPLACE_WITH_DIGEST"
 
 // SidecarsYAML is deploy/k8s/keys/openbao/sidecars.yaml.
 func SidecarsYAML() string {
 	var b strings.Builder
 	b.WriteString(sidecarsHeader)
 	for i, a := range Agents {
+		if i > 0 {
+			b.WriteString("---\n")
+		}
+		b.WriteString(a.patch(agentImage))
+	}
+	// Egress to OpenBao: DNS and OpenBao's port, one policy per pod.
+	for _, a := range Agents {
+		_, name, _ := strings.Cut(a.Workload, "/")
+		b.WriteString("---\n")
+		if strings.HasPrefix(a.Workload, "Job/") {
+			b.WriteString("# The chart creates this one as a hook, with the Job and its other egress\n# policy, before the release's objects exist.\n")
+		}
+		fmt.Fprintf(&b, `apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: %s-egress-openbao
+  namespace: fair-platform
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: %s }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: openbao }
+      ports: [{ port: 8200, protocol: TCP }]
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+`, name, name)
+	}
+	return b.String()
+}
+
+// patch is an agent's strategic-merge patch of its workload: the sidecar,
+// the in-memory volumes it renders into, the service's key environment.
+func (a Agent) patch(image string) string {
+	var b strings.Builder
+	{
 		kind, name, _ := strings.Cut(a.Workload, "/")
 		api := "apps/v1"
 		if kind == "Job" {
 			api = "batch/v1"
-		}
-		if i > 0 {
-			b.WriteString("---\n")
 		}
 		fmt.Fprintf(&b, `apiVersion: %s
 kind: %s
@@ -276,10 +353,18 @@ spec:
       securityContext:
         fsGroup: 65532
       initContainers:
-        - name: openbao-agent
-          image: %s
-          restartPolicy: Always
-          command: ["bao", "agent", "-config=/etc/openbao/%s.hcl"]
+`, api, kind, name)
+		// The first render, then the sidecar keeping it current. The
+		// release's OpenBao image holds /bao only (no shell, no test for a
+		// probe): the init container renders once and exits
+		// (-exit-after-auth), so the service starts with its files.
+		for _, c := range []struct{ name, restart, flag string }{
+			{"openbao-agent-init", "", `, "-exit-after-auth"`},
+			{"openbao-agent", "\n          restartPolicy: Always", ""},
+		} {
+			fmt.Fprintf(&b, `        - name: %s
+          image: %s%s
+          command: ["/bao", "agent", "-config=/etc/openbao/%s.hcl"%s]
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -288,23 +373,20 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
             seccompProfile: { type: RuntimeDefault }
-          startupProbe:
-            exec: { command: ["test", "-s", "%s/.rendered"] }
-            periodSeconds: 2
-            failureThreshold: 60
           resources:
             requests: { cpu: 10m, memory: 32Mi }
             limits: { memory: 64Mi }
           volumeMounts:
             - { name: keys, mountPath: %s }
-`, api, kind, name, agentImage, a.Config, keys.MountRoot, keys.MountRoot)
-		for _, p := range a.Platform {
-			fmt.Fprintf(&b, "            - { name: %s, mountPath: %s/%s }\n", p.Volume, RenderRoot, p.Volume)
-		}
-		b.WriteString(`            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+`, c.name, image, c.restart, a.Config, c.flag, keys.MountRoot)
+			for _, p := range a.Platform {
+				fmt.Fprintf(&b, "            - { name: %s, mountPath: %s/%s }\n", p.Volume, RenderRoot, p.Volume)
+			}
+			b.WriteString(`            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
             - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
             - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
 `)
+		}
 		if a.KeysService != "" {
 			fmt.Fprintf(&b, "      containers:\n        - name: %s\n          env:\n", a.container())
 			for _, m := range keys.Mounts {
@@ -335,30 +417,6 @@ spec:
             sources:
               - serviceAccountToken: { audience: openbao, expirationSeconds: 600, path: token }
 `)
-	}
-	// Egress to OpenBao: DNS and OpenBao's port, one policy per pod.
-	for _, a := range Agents {
-		_, name, _ := strings.Cut(a.Workload, "/")
-		b.WriteString("---\n")
-		if strings.HasPrefix(a.Workload, "Job/") {
-			b.WriteString("# The chart creates this one as a hook, with the Job and its other egress\n# policy, before the release's objects exist.\n")
-		}
-		fmt.Fprintf(&b, `apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: %s-egress-openbao
-  namespace: fair-platform
-spec:
-  podSelector:
-    matchLabels: { app.kubernetes.io/name: %s }
-  policyTypes: [Egress]
-  egress:
-    - to:
-        - namespaceSelector:
-            matchLabels: { kubernetes.io/metadata.name: openbao }
-      ports: [{ port: 8200, protocol: TCP }]
-    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
-`, name, name)
 	}
 	return b.String()
 }

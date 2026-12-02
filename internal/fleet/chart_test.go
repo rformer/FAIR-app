@@ -377,7 +377,7 @@ func TestChartMatchesFleet(t *testing.T) {
 	for k, want := range map[string]map[string]string{
 		"Job/fair-platform/fair-preflight":               {"helm.sh/hook": "pre-install,pre-upgrade", "helm.sh/hook-weight": "-10"},
 		"Job/fair-platform/iam-migrate":                  {"helm.sh/hook": "pre-install,pre-upgrade", "helm.sh/hook-weight": "0"},
-		"ServiceAccount/fair-platform/iam":               {"helm.sh/hook": "pre-install,pre-upgrade", "helm.sh/hook-weight": "-5"},
+		"ServiceAccount/fair-platform/iam-migrate":       {"helm.sh/hook": "pre-install,pre-upgrade", "helm.sh/hook-weight": "-5"},
 		"NetworkPolicy/fair-platform/iam-migrate-egress": {"helm.sh/hook": "pre-install,pre-upgrade", "helm.sh/hook-weight": "-5"},
 		"ClusterRole//fair-preflight":                    {"helm.sh/hook": "pre-install,pre-upgrade", "helm.sh/hook-weight": "-15"},
 		"Namespace//fair-platform":                       {"helm.sh/resource-policy": "keep"},

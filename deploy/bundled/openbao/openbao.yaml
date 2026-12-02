@@ -98,10 +98,22 @@ spec:
           volumeMounts:
             - { name: config, mountPath: /openbao/config, readOnly: true }
             - { name: tls, mountPath: /openbao/tls, readOnly: true }
+            - { name: seal, mountPath: /openbao/seal, readOnly: true }
             - { name: data, mountPath: /openbao/data }
       volumes:
+        # The configuration directory: openbao.hcl and, with a KMS seal
+        # (dependencies.openbao.unseal.kms, F-014 T-18c), the seal stanza
+        # fairctl puts in Secret openbao-seal; the files it reads are in
+        # openbao-seal-credentials, at /openbao/seal. Without a KMS seal
+        # neither Secret exists and OpenBao uses Shamir shares.
         - name: config
-          configMap: { name: openbao-config }
+          projected:
+            defaultMode: 0440
+            sources:
+              - configMap: { name: openbao-config }
+              - secret: { name: openbao-seal, optional: true, items: [{ key: seal.hcl, path: seal.hcl }] }
+        - name: seal
+          secret: { secretName: openbao-seal-credentials, optional: true, defaultMode: 0440 }
         - name: tls
           secret: { secretName: openbao-tls, defaultMode: 0440 }
   volumeClaimTemplates:

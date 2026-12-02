@@ -406,6 +406,16 @@ func Decisions(d *installer.Decisions) []Decision {
 			"ingress_cidr": d.Hosts.IngressCIDR, "api_server_cidr": d.Hosts.APIServerCIDR}},
 		Decision{Key: "registry", Value: d.Registry},
 	)
+	if u := d.Dependencies.OpenBao.Unseal; d.Dependencies.OpenBao.Bundled && u != nil {
+		// How the bundled OpenBao is unsealed (F-014 T-18c): the method and
+		// the shares' numbers, never a custodian path or a share.
+		sh := u.KeyShares()
+		v := map[string]any{"method": u.Method(), "shares": sh.Shares, "threshold": sh.Threshold}
+		if u.KMS != nil {
+			v["egress_cidrs"] = u.KMS.EgressCIDRs
+		}
+		out = append(out, Decision{Key: "openbao_unseal", Value: v})
+	}
 	sortDecisions(out)
 	return out
 }

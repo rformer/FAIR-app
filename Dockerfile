@@ -30,6 +30,10 @@ RUN go mod download
 COPY cmd ./cmd
 COPY db/embed.go ./db/
 COPY db/migrations ./db/migrations
+# The role bootstrap and the CloudNativePG CRDs embedded by fairctl (F-014
+# T-17, T-18b).
+COPY db/bootstrap/embed.go db/bootstrap/0001_roles.sql ./db/bootstrap/
+COPY third_party/cnpg/cnpg.go third_party/cnpg/crds.yaml third_party/cnpg/MANIFEST.json ./third_party/cnpg/
 COPY internal ./internal
 COPY pkg ./pkg
 # Profile packages embedded in iam migrate (F-015 T-10).

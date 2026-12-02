@@ -2,6 +2,7 @@ package installer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -114,13 +115,22 @@ func (r *Recorder) Reset(ctx context.Context) error {
 	return r.Sync(ctx)
 }
 
-// Sync writes the ConfigMap from the current progress.
+// ErrNoNamespace is returned by a ConfigMaps when the ConfigMap's namespace
+// does not exist yet: before the credentials step applies the release's
+// namespaces, the steps are in the install log only, and the ConfigMap is
+// written once the cluster is (F-014 T-18c).
+var ErrNoNamespace = errors.New("installer: the namespace does not exist yet")
+
+// Sync writes the ConfigMap from the current progress (nothing while its
+// namespace does not exist).
 func (r *Recorder) Sync(ctx context.Context) error {
 	if r.Cluster == nil {
 		return nil
 	}
 	labels := map[string]string{ManagedByLabel: ManagedByFairctl}
-	if err := r.Cluster.ApplyConfigMap(ctx, StepNamespace, StepConfigMap, labels, ConfigMapData(r.Progress)); err != nil {
+	if err := r.Cluster.ApplyConfigMap(ctx, StepNamespace, StepConfigMap, labels, ConfigMapData(r.Progress)); errors.Is(err, ErrNoNamespace) {
+		return nil
+	} else if err != nil {
 		return fmt.Errorf("installer: ConfigMap %s/%s: %w", StepNamespace, StepConfigMap, err)
 	}
 	return nil

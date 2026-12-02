@@ -523,6 +523,12 @@ func (g *gate) images(objs []map[string]any) []finding {
 		k := objreader.Key(o)
 		for _, ref := range imageRefs(o) {
 			subject := k + " " + ref
+			if d := releasemanifest.Digest(ref); d != "" {
+				// A tag beside the digest (the CloudNativePG Cluster's
+				// PostgreSQL major, F-014 T-18c) names nothing: the digest
+				// decides.
+				ref = releasemanifest.Repository(ref) + "@" + d
+			}
 			switch m := g.platform.FindStringSubmatch(ref); {
 			case releasemanifest.Digest(ref) == "":
 				out = append(out, finding{ReasonImageTag, subject, "images are named by the release's digest"})

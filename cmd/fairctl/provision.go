@@ -51,7 +51,15 @@ func provisionInstall(_ *env, d *installer.Decisions, kf kubeFlags) (Provisionin
 		installer.StepProvision:   installrun.StepFunc(p.provision),
 		installer.StepChart:       installrun.StepFunc(p.chart),
 	}
-	return Provisioning{Steps: steps, DB: installrun.DatabaseFunc(p.migrator), Cluster: k, ConfigMaps: k}, nil
+	return Provisioning{Steps: steps, DB: installrun.DatabaseFunc(p.migrator), Cluster: k, ConfigMaps: k, Close: p.close}, nil
+}
+
+// close revokes the bundled OpenBao's root token this run held.
+func (p *installProvisioning) close(ctx context.Context) error {
+	if p.envv == nil {
+		return nil
+	}
+	return p.envv.Close(ctx)
 }
 
 // env builds the provisioning's environment: the package verified again
@@ -121,6 +129,11 @@ func (p *installProvisioning) credentials(ctx context.Context, r *installrun.Run
 		for _, en := range g.Entries {
 			names = append(names, en.Location.String())
 		}
+	}
+	if ob := p.d.Dependencies.OpenBao; ob.Bundled {
+		sh := ob.Unseal.KeyShares()
+		names = append(names, fmt.Sprintf("bundled OpenBao initialized and unsealed (%s; %d shares, threshold %d, at the custodian paths)",
+			ob.Unseal.Method(), sh.Shares, sh.Threshold))
 	}
 	return r.RecordProvisioned(installer.StepCredentials, names)
 }

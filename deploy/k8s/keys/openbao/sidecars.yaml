@@ -8,7 +8,8 @@
 # Secrets, which these patches turn into in-memory emptyDirs (secret: null),
 # so the containers read the same files at the same paths; it refreshes
 # them every minute. The containers start once the first render is done
-# (startupProbe). A pod restart drops entries removed from OpenBao. The
+# (the init container openbao-agent-init renders once and exits; F-014
+# T-18c). A pod restart drops entries removed from OpenBao. The
 # service's environment is the same as with secret-mounts.yaml.
 # Strategic-merge patches, as there. Each pod's egress to OpenBao is its
 # own policy (*-egress-openbao); the migration Job's is a hook like the Job.
@@ -23,10 +24,9 @@ spec:
       securityContext:
         fsGroup: 65532
       initContainers:
-        - name: openbao-agent
+        - name: openbao-agent-init
           image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
-          restartPolicy: Always
-          command: ["bao", "agent", "-config=/etc/openbao/gateway.hcl"]
+          command: ["/bao", "agent", "-config=/etc/openbao/gateway.hcl", "-exit-after-auth"]
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -35,10 +35,29 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
             seccompProfile: { type: RuntimeDefault }
-          startupProbe:
-            exec: { command: ["test", "-s", "/keys/.rendered"] }
-            periodSeconds: 2
-            failureThreshold: 60
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: tls, mountPath: /render/tls }
+            - { name: db, mountPath: /render/db }
+            - { name: db-ca, mountPath: /render/db-ca }
+            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
+            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+        - name: openbao-agent
+          image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
+          restartPolicy: Always
+          command: ["/bao", "agent", "-config=/etc/openbao/gateway.hcl"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
           resources:
             requests: { cpu: 10m, memory: 32Mi }
             limits: { memory: 64Mi }
@@ -93,10 +112,9 @@ spec:
       securityContext:
         fsGroup: 65532
       initContainers:
-        - name: openbao-agent
+        - name: openbao-agent-init
           image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
-          restartPolicy: Always
-          command: ["bao", "agent", "-config=/etc/openbao/iam.hcl"]
+          command: ["/bao", "agent", "-config=/etc/openbao/iam.hcl", "-exit-after-auth"]
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -105,10 +123,27 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
             seccompProfile: { type: RuntimeDefault }
-          startupProbe:
-            exec: { command: ["test", "-s", "/keys/.rendered"] }
-            periodSeconds: 2
-            failureThreshold: 60
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: tls, mountPath: /render/tls }
+            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
+            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+        - name: openbao-agent
+          image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
+          restartPolicy: Always
+          command: ["/bao", "agent", "-config=/etc/openbao/iam.hcl"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
           resources:
             requests: { cpu: 10m, memory: 32Mi }
             limits: { memory: 64Mi }
@@ -152,10 +187,9 @@ spec:
       securityContext:
         fsGroup: 65532
       initContainers:
-        - name: openbao-agent
+        - name: openbao-agent-init
           image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
-          restartPolicy: Always
-          command: ["bao", "agent", "-config=/etc/openbao/iam-worker.hcl"]
+          command: ["/bao", "agent", "-config=/etc/openbao/iam-worker.hcl", "-exit-after-auth"]
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -164,10 +198,29 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
             seccompProfile: { type: RuntimeDefault }
-          startupProbe:
-            exec: { command: ["test", "-s", "/keys/.rendered"] }
-            periodSeconds: 2
-            failureThreshold: 60
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: db, mountPath: /render/db }
+            - { name: nats, mountPath: /render/nats }
+            - { name: db-ca, mountPath: /render/db-ca }
+            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
+            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+        - name: openbao-agent
+          image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
+          restartPolicy: Always
+          command: ["/bao", "agent", "-config=/etc/openbao/iam-worker.hcl"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
           resources:
             requests: { cpu: 10m, memory: 32Mi }
             limits: { memory: 64Mi }
@@ -211,10 +264,9 @@ spec:
       securityContext:
         fsGroup: 65532
       initContainers:
-        - name: openbao-agent
+        - name: openbao-agent-init
           image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
-          restartPolicy: Always
-          command: ["bao", "agent", "-config=/etc/openbao/iam-migrate.hcl"]
+          command: ["/bao", "agent", "-config=/etc/openbao/iam-migrate.hcl", "-exit-after-auth"]
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -223,10 +275,28 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
             seccompProfile: { type: RuntimeDefault }
-          startupProbe:
-            exec: { command: ["test", "-s", "/keys/.rendered"] }
-            periodSeconds: 2
-            failureThreshold: 60
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: migrator, mountPath: /render/migrator }
+            - { name: db-ca, mountPath: /render/db-ca }
+            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
+            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+        - name: openbao-agent
+          image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
+          restartPolicy: Always
+          command: ["/bao", "agent", "-config=/etc/openbao/iam-migrate.hcl"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
           resources:
             requests: { cpu: 10m, memory: 32Mi }
             limits: { memory: 64Mi }
@@ -266,10 +336,9 @@ spec:
       securityContext:
         fsGroup: 65532
       initContainers:
-        - name: openbao-agent
+        - name: openbao-agent-init
           image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
-          restartPolicy: Always
-          command: ["bao", "agent", "-config=/etc/openbao/posture.hcl"]
+          command: ["/bao", "agent", "-config=/etc/openbao/posture.hcl", "-exit-after-auth"]
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -278,10 +347,31 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
             seccompProfile: { type: RuntimeDefault }
-          startupProbe:
-            exec: { command: ["test", "-s", "/keys/.rendered"] }
-            periodSeconds: 2
-            failureThreshold: 60
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: tls, mountPath: /render/tls }
+            - { name: db, mountPath: /render/db }
+            - { name: db-ca, mountPath: /render/db-ca }
+            - { name: nats, mountPath: /render/nats }
+            - { name: export-key, mountPath: /render/export-key }
+            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
+            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+        - name: openbao-agent
+          image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
+          restartPolicy: Always
+          command: ["/bao", "agent", "-config=/etc/openbao/posture.hcl"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
           resources:
             requests: { cpu: 10m, memory: 32Mi }
             limits: { memory: 64Mi }
@@ -339,10 +429,9 @@ spec:
       securityContext:
         fsGroup: 65532
       initContainers:
-        - name: openbao-agent
+        - name: openbao-agent-init
           image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
-          restartPolicy: Always
-          command: ["bao", "agent", "-config=/etc/openbao/posture-scanner.hcl"]
+          command: ["/bao", "agent", "-config=/etc/openbao/posture-scanner.hcl", "-exit-after-auth"]
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -351,10 +440,27 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
             seccompProfile: { type: RuntimeDefault }
-          startupProbe:
-            exec: { command: ["test", "-s", "/keys/.rendered"] }
-            periodSeconds: 2
-            failureThreshold: 60
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: tls, mountPath: /render/tls }
+            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
+            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+        - name: openbao-agent
+          image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
+          restartPolicy: Always
+          command: ["/bao", "agent", "-config=/etc/openbao/posture-scanner.hcl"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
           resources:
             requests: { cpu: 10m, memory: 32Mi }
             limits: { memory: 64Mi }
@@ -390,10 +496,9 @@ spec:
       securityContext:
         fsGroup: 65532
       initContainers:
-        - name: openbao-agent
+        - name: openbao-agent-init
           image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
-          restartPolicy: Always
-          command: ["bao", "agent", "-config=/etc/openbao/audit.hcl"]
+          command: ["/bao", "agent", "-config=/etc/openbao/audit.hcl", "-exit-after-auth"]
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -402,10 +507,30 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
             seccompProfile: { type: RuntimeDefault }
-          startupProbe:
-            exec: { command: ["test", "-s", "/keys/.rendered"] }
-            periodSeconds: 2
-            failureThreshold: 60
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: store, mountPath: /render/store }
+            - { name: tls, mountPath: /render/tls }
+            - { name: db, mountPath: /render/db }
+            - { name: db-ca, mountPath: /render/db-ca }
+            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
+            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+        - name: openbao-agent
+          image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
+          restartPolicy: Always
+          command: ["/bao", "agent", "-config=/etc/openbao/audit.hcl"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
           resources:
             requests: { cpu: 10m, memory: 32Mi }
             limits: { memory: 64Mi }
@@ -460,10 +585,9 @@ spec:
       securityContext:
         fsGroup: 65532
       initContainers:
-        - name: openbao-agent
+        - name: openbao-agent-init
           image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
-          restartPolicy: Always
-          command: ["bao", "agent", "-config=/etc/openbao/risk.hcl"]
+          command: ["/bao", "agent", "-config=/etc/openbao/risk.hcl", "-exit-after-auth"]
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -472,10 +596,30 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
             seccompProfile: { type: RuntimeDefault }
-          startupProbe:
-            exec: { command: ["test", "-s", "/keys/.rendered"] }
-            periodSeconds: 2
-            failureThreshold: 60
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: tls, mountPath: /render/tls }
+            - { name: db, mountPath: /render/db }
+            - { name: db-ca, mountPath: /render/db-ca }
+            - { name: report-store, mountPath: /render/report-store }
+            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
+            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+        - name: openbao-agent
+          image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
+          restartPolicy: Always
+          command: ["/bao", "agent", "-config=/etc/openbao/risk.hcl"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
           resources:
             requests: { cpu: 10m, memory: 32Mi }
             limits: { memory: 64Mi }
@@ -532,10 +676,9 @@ spec:
       securityContext:
         fsGroup: 65532
       initContainers:
-        - name: openbao-agent
+        - name: openbao-agent-init
           image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
-          restartPolicy: Always
-          command: ["bao", "agent", "-config=/etc/openbao/notify.hcl"]
+          command: ["/bao", "agent", "-config=/etc/openbao/notify.hcl", "-exit-after-auth"]
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -544,10 +687,29 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
             seccompProfile: { type: RuntimeDefault }
-          startupProbe:
-            exec: { command: ["test", "-s", "/keys/.rendered"] }
-            periodSeconds: 2
-            failureThreshold: 60
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: tls, mountPath: /render/tls }
+            - { name: db, mountPath: /render/db }
+            - { name: db-ca, mountPath: /render/db-ca }
+            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
+            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+        - name: openbao-agent
+          image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
+          restartPolicy: Always
+          command: ["/bao", "agent", "-config=/etc/openbao/notify.hcl"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
           resources:
             requests: { cpu: 10m, memory: 32Mi }
             limits: { memory: 64Mi }
@@ -598,10 +760,9 @@ spec:
       securityContext:
         fsGroup: 65532
       initContainers:
-        - name: openbao-agent
+        - name: openbao-agent-init
           image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
-          restartPolicy: Always
-          command: ["bao", "agent", "-config=/etc/openbao/integrate.hcl"]
+          command: ["/bao", "agent", "-config=/etc/openbao/integrate.hcl", "-exit-after-auth"]
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -610,10 +771,30 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
             seccompProfile: { type: RuntimeDefault }
-          startupProbe:
-            exec: { command: ["test", "-s", "/keys/.rendered"] }
-            periodSeconds: 2
-            failureThreshold: 60
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: tls, mountPath: /render/tls }
+            - { name: db, mountPath: /render/db }
+            - { name: db-ca, mountPath: /render/db-ca }
+            - { name: gateway-ca, mountPath: /render/gateway-ca }
+            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
+            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+        - name: openbao-agent
+          image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
+          restartPolicy: Always
+          command: ["/bao", "agent", "-config=/etc/openbao/integrate.hcl"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
           resources:
             requests: { cpu: 10m, memory: 32Mi }
             limits: { memory: 64Mi }
@@ -668,10 +849,9 @@ spec:
       securityContext:
         fsGroup: 65532
       initContainers:
-        - name: openbao-agent
+        - name: openbao-agent-init
           image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
-          restartPolicy: Always
-          command: ["bao", "agent", "-config=/etc/openbao/engine-gate.hcl"]
+          command: ["/bao", "agent", "-config=/etc/openbao/engine-gate.hcl", "-exit-after-auth"]
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -680,10 +860,26 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
             seccompProfile: { type: RuntimeDefault }
-          startupProbe:
-            exec: { command: ["test", "-s", "/keys/.rendered"] }
-            periodSeconds: 2
-            failureThreshold: 60
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: openbao-agent, mountPath: /etc/openbao, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
+            - { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+        - name: openbao-agent
+          image: quay.io/openbao/openbao:2.2.0@sha256:19612d67a4a95d05a7b77c6ebc6c2ac5dac67a8712d8df2e4c31ad28bee7edaa
+          restartPolicy: Always
+          command: ["/bao", "agent", "-config=/etc/openbao/engine-gate.hcl"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
           resources:
             requests: { cpu: 10m, memory: 32Mi }
             limits: { memory: 64Mi }

@@ -3,13 +3,9 @@ package credentials
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -59,9 +55,10 @@ var errCheckSkipped = &pgconn.PgError{Code: "XX000", Message: "check skipped"}
 // text and JSON, the install log, the fair-install ConfigMap, the chart
 // values, the credentials summary (the install report's section) and every
 // statement and argument sent to PostgreSQL (role passwords travel as
-// SCRAM-SHA-256 verifiers only). None may be found. The Helm release record
-// is T-18's (TestInstallKind runs the same scan over a kind install with
-// ScanForSecrets).
+// SCRAM-SHA-256 verifiers only). None may be found. The kind leg
+// (TestInstallKind in cmd/fairctl, F-014 T-18c) runs the same scan over a
+// kind install: its output, install log, ConfigMaps, Helm release records,
+// chart values, report and pod logs.
 func TestSTRIDEF014NoSecrets(t *testing.T) {
 	for name, doc := range map[string]string{"bundled, Kubernetes Secrets": bundledDoc(t), "brought, OpenBao": exampleDoc(t)} {
 		t.Run(name, func(t *testing.T) {
@@ -136,76 +133,4 @@ func mustPlan(t *testing.T, d *installer.Decisions) []Group {
 		t.Fatal(err)
 	}
 	return plan
-}
-
-// Needle is a secret value to search for, with the entry it came from.
-type Needle struct {
-	From  string
-	Value string
-}
-
-// Needles returns every secret value in a store, in every form it could
-// be printed in. Public material is left out: certificates, public keys,
-// pins, key ids, user names and the NATS JWTs (signed, public).
-func Needles(m *MemoryStore) []Needle {
-	var out []Needle
-	add := func(from string, v []byte) {
-		v = bytes.TrimSpace(v)
-		if len(v) < 12 {
-			return
-		}
-		for _, s := range []string{string(v), base64.StdEncoding.EncodeToString(v), base64.RawURLEncoding.EncodeToString(v), hex.EncodeToString(v)} {
-			out = append(out, Needle{from, s})
-		}
-	}
-	value := func(from, key string, v []byte) {
-		switch {
-		case strings.HasSuffix(key, ".id"), strings.HasSuffix(key, ".sha256"), key == "username", key == "resolver.conf", key == "access-key-id", key == "access-key":
-			return
-		case bytes.Contains(v, []byte("-----BEGIN NATS USER JWT-----")):
-			add(from, regexp.MustCompile(`(?m)^SU[A-Z0-9]+$`).Find(v))
-			return
-		case bytes.Contains(v, []byte("-----BEGIN ")):
-			rest := v
-			for {
-				var blk *pem.Block
-				blk, rest = pem.Decode(rest)
-				if blk == nil {
-					return
-				}
-				if strings.Contains(blk.Type, "PRIVATE") {
-					add(from, blk.Bytes)
-					body := pem.EncodeToMemory(blk)
-					lines := strings.Split(strings.TrimSpace(string(body)), "\n")
-					add(from, []byte(strings.Join(lines[1:len(lines)-1], "")))
-				}
-			}
-		}
-		add(from, v)
-	}
-	for _, s := range m.SecretList() {
-		for k, v := range s.Data {
-			if strings.HasPrefix(s.Name, "fair-install-staging-") {
-				continue
-			}
-			value(s.Namespace+"/"+s.Name+":"+k, k, v)
-		}
-	}
-	for p, d := range m.KVList() {
-		for k, v := range d {
-			value(p+":"+k, k, []byte(v))
-		}
-	}
-	return out
-}
-
-// ScanForSecrets returns which needle text holds (its entry, never the
-// value), or "".
-func ScanForSecrets(text string, needles []Needle) string {
-	for _, n := range needles {
-		if strings.Contains(text, n.Value) {
-			return n.From
-		}
-	}
-	return ""
 }

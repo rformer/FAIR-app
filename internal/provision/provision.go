@@ -52,9 +52,15 @@ type Env struct {
 	Release []map[string]any
 	// KV and OpenBao are the OpenBao key store's clients (key_store.kind
 	// openbao): credentials.NewOpenBao and NewBaoAdmin with the decisions'
-	// address, CA and administrative token. Nil otherwise.
+	// address, CA and administrative token. Nil otherwise, and nil for the
+	// bundled OpenBao, whose clients the steps make once it is initialized
+	// and unsealed (baoinit.go).
 	KV      credentials.KV
 	OpenBao OpenBaoAdmin
+	// BaoServers and BaoClients reach the bundled OpenBao through a
+	// port-forward (nil: HTTPS; tests use fakes).
+	BaoServers func(addr string, ca []byte) (BaoServer, error)
+	BaoClients func(addr string, ca []byte, token string) (credentials.KV, OpenBaoAdmin, error)
 	// Stores opens object-store clients; nil: the real ones (objstore).
 	Stores StoreClients
 	// NATS connects to JetStream; nil: the real client (nats.go).
@@ -74,6 +80,12 @@ type Env struct {
 	Now             func() time.Time
 	// Poll and Timeout pace waiting for workloads (defaults 2 s, 10 min).
 	Poll, Timeout time.Duration
+
+	// The bundled OpenBao while this run holds it: its root token (in
+	// memory only, revoked by Close), CA and forward.
+	baoToken string
+	baoCA    []byte
+	baoStop  func()
 }
 
 func (e *Env) now() time.Time {
@@ -111,13 +123,19 @@ func (e *Env) check() error {
 		return errors.New("provision: no cluster client")
 	case len(e.Release) == 0:
 		return errors.New("provision: no rendered release")
-	case e.Decisions.KeyStore.Kind == "openbao" && (e.KV == nil || e.OpenBao == nil):
-		if e.Decisions.Dependencies.OpenBao.Bundled {
-			return errors.New("provision: the bundled OpenBao's initialization (Shamir shares to custodian paths, D-OQ9) is not yet available in this build; bring an initialized OpenBao (key_store.address, ca_file, token_file)")
-		}
+	case e.Decisions.KeyStore.Kind == "openbao" && !e.Decisions.Dependencies.OpenBao.Bundled && (e.KV == nil || e.OpenBao == nil):
 		return errors.New("provision: the OpenBao key store needs its KV and administrative clients")
 	}
 	return nil
+}
+
+// openBao makes the bundled OpenBao's clients for a step that reads the
+// key store (a resumed install starts with none); nothing otherwise.
+func (e *Env) openBao(ctx context.Context) error {
+	if !e.Decisions.Dependencies.OpenBao.Bundled {
+		return nil
+	}
+	return e.bundledOpenBao(ctx, false)
 }
 
 // --- objects of the render ------------------------------------------------
