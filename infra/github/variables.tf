@@ -74,3 +74,15 @@ variable "instance_reviewers" {
     error_message = "One to six reviewers (GitHub's limit is six)."
   }
 }
+
+variable "license_reviewers" {
+  description = "Who approves each licence before the licence key signs it (environment licensing): GitHub user and team ids; at least one (F-014 T-20)."
+  type = object({
+    users = list(number)
+    teams = list(number)
+  })
+  validation {
+    condition     = length(var.license_reviewers.users) + length(var.license_reviewers.teams) > 0 && length(var.license_reviewers.users) + length(var.license_reviewers.teams) <= 6
+    error_message = "One to six reviewers (GitHub's limit is six)."
+  }
+}

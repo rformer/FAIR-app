@@ -3,6 +3,7 @@ mock_provider "github" {}
 
 variables {
   instance_reviewers = { users = [1001], teams = [] }
+  license_reviewers  = { users = [1002], teams = [] }
 }
 
 run "protects_the_default_branch" {
@@ -114,4 +115,31 @@ run "an_environment_without_reviewers_refused" {
     instance_reviewers = { users = [], teams = [] }
   }
   expect_failures = [var.instance_reviewers]
+}
+
+# F-014 T-20: each licence waits for a reviewer who did not start the run,
+# from main only, before the licence key signs it.
+run "licences_need_an_approval" {
+  command = plan
+
+  assert {
+    condition     = github_repository_environment.licensing.environment == "licensing" && github_repository_environment.licensing.prevent_self_review && !github_repository_environment.licensing.can_admins_bypass
+    error_message = "the licensing environment: no self-review, no admin bypass"
+  }
+  assert {
+    condition     = github_repository_environment.licensing.reviewers[0].users == toset([1002])
+    error_message = "its required reviewers"
+  }
+  assert {
+    condition     = github_repository_environment.licensing.deployment_branch_policy[0].protected_branches && !github_repository_environment.licensing.deployment_branch_policy[0].custom_branch_policies
+    error_message = "only protected branches (main) sign"
+  }
+}
+
+run "a_licensing_environment_without_reviewers_refused" {
+  command = plan
+  variables {
+    license_reviewers = { users = [], teams = [] }
+  }
+  expect_failures = [var.license_reviewers]
 }

@@ -59,6 +59,12 @@ variable "key_admin_trusted_arns" {
   type        = list(string)
 }
 
+variable "license_repository" {
+  description = "The GitHub repository (owner/name) whose licence-issuing workflow, in its environment licensing, signs licences (F-014 T-20)."
+  type        = string
+  default     = "rformer/FAIR-app"
+}
+
 variable "publisher_role_arns" {
   description = "Roles that push to the mirror."
   type        = list(string)

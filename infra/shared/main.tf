@@ -3,7 +3,9 @@
 # (release-sign.yml's FAIR_RELEASE_KMS_KEY, FAIR_RELEASE_ROLE_ARN,
 # FAIR_RELEASE_REGION), the ECR release mirror, and the account's baseline;
 # F-012 T-14: the SaaS parent zone and its delegation roles (once
-# var.parent_zone is set).
+# var.parent_zone is set); F-014 T-20: the KMS licence key and its
+# sign-only role (ADR-021, ADR-018 amendment), separate from the release
+# key.
 locals {
   tags                    = merge(var.tags, { "fair:root" = "shared" })
   infrastructure_role_arn = "arn:${var.partition}:iam::${var.account_id}:role/${var.infrastructure_role_name}"
@@ -16,6 +18,19 @@ module "release_signing" {
   infrastructure_role_arn = local.infrastructure_role_arn
   key_admin_trusted_arns  = var.key_admin_trusted_arns
   tags                    = local.tags
+}
+
+module "license_signing" {
+  source                  = "../modules/license-signing"
+  account_id              = var.account_id
+  partition               = var.partition
+  oidc_provider_arn       = module.release_signing.oidc_provider_arn
+  repository              = var.license_repository
+  infrastructure_role_arn = local.infrastructure_role_arn
+  key_admin_trusted_arns  = var.key_admin_trusted_arns
+  tags                    = local.tags
+  # The OIDC provider is release_signing's.
+  depends_on = [module.release_signing]
 }
 
 module "mirror" {

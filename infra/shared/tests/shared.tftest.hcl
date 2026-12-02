@@ -32,6 +32,37 @@ run "release_sign_yml_variables" {
   }
 }
 
+# F-014 T-20 (ADR-021, ADR-018 amendment): the licence key is its own,
+# signed only by its own role, which the release signer is not.
+run "a_separate_license_key_and_signer" {
+  command = plan
+
+  assert {
+    condition = output.license_variables == {
+      FAIR_LICENSE_KMS_KEY  = "alias/fair-license"
+      FAIR_LICENSE_ROLE_ARN = "arn:aws-us-gov:iam::222222222222:role/fair-license-signer"
+      FAIR_LICENSE_REGION   = "us-gov-west-1"
+    }
+    error_message = "the licence issuing workflow's values (its own alias and sign-only role)"
+  }
+  assert {
+    condition     = output.license_variables.FAIR_LICENSE_ROLE_ARN != output.github_variables.FAIR_RELEASE_ROLE_ARN && output.license_variables.FAIR_LICENSE_KMS_KEY != output.github_variables.FAIR_RELEASE_KMS_KEY
+    error_message = "the licence key and signer are not the release key and signer"
+  }
+  assert {
+    condition = alltrue([for s in jsondecode(module.license_signing.key_policy).Statement :
+      !contains(flatten([s.Principal.AWS]), "arn:aws-us-gov:iam::222222222222:role/fair-release-signer")
+    if s.Effect == "Allow"])
+    error_message = "the release signer has no allowance on the licence key"
+  }
+  assert {
+    condition = alltrue([for s in jsondecode(module.release_signing.key_policy).Statement :
+      !contains(flatten([s.Principal.AWS]), "arn:aws-us-gov:iam::222222222222:role/fair-license-signer")
+    if s.Effect == "Allow"])
+    error_message = "the licence signer has no allowance on the release key"
+  }
+}
+
 run "the_infrastructure_role_administers_but_never_signs" {
   command = plan
 

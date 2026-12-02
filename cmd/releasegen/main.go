@@ -19,9 +19,11 @@
 //	    P-256), or the release key in AWS KMS (F-012 T-06; key id, ARN or
 //	    alias; credentials from AWS_ROLE_ARN and AWS_WEB_IDENTITY_TOKEN_FILE).
 //	    Both write the same format. -any signs any file, not only a manifest
-//	    (SHA256SUMS, profile packages).
+//	    (SHA256SUMS, profile packages, licences: with the licence key,
+//	    alias/fair-license, ADR-021 and the ADR-018 amendment).
 //	releasegen public -kms KEY -region REGION -out FILE
-//	    the KMS release key's public half as PEM (the release's cosign.pub).
+//	    the KMS release key's public half as PEM (the release's cosign.pub),
+//	    or the licence key's (for releasegen license key and file).
 //	releasegen verify -pub FILE -in FILE [-list] [-mirrors] [-any]
 //	    checks FILE.sig; -list then prints "component image" for each image
 //	    of the verified manifest (scripts/verify-release.sh), -mirrors each
@@ -38,6 +40,8 @@
 //	releasegen push-chart, releasegen package zarf | build
 //	    the chart's OCI push and the air-gap package (F-014 T-10; see
 //	    package.go).
+//	releasegen license build | file | key | verify
+//	    licences (F-014 T-20, fair.license-file.v1; see license.go).
 //	releasegen permissions [-out deploy/k8s/permission-manifest.json]
 //	    the scanner's permission manifest for consent (T-30); a test keeps
 //	    the committed file current.
@@ -69,7 +73,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: releasegen manifest | fleet | chart | push-chart | package | sign | verify | public | permissions | notes | profiles | component-definition (see the command documentation)")
+		return errors.New("usage: releasegen manifest | fleet | chart | push-chart | package | sign | verify | public | license | permissions | notes | profiles | component-definition (see the command documentation)")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ExitOnError)
 	switch args[0] {
@@ -118,8 +122,8 @@ func run(args []string) error {
 		}
 		return os.WriteFile(*out, enc, 0o644) // #nosec G306 G703 -- a public release artifact at the operator's path
 	case "sign":
-		keyFile := fs.String("key", "", "release signing key (PEM)")
-		kmsKey := fs.String("kms", "", "release key in AWS KMS (key id, ARN or alias)")
+		keyFile := fs.String("key", "", "signing key (PEM)")
+		kmsKey := fs.String("kms", "", "signing key in AWS KMS (key id, ARN or alias): the release key, or with -any the licence key")
 		region := fs.String("region", "", "AWS region of the KMS key")
 		in := fs.String("in", "", "manifest file")
 		anyFile := fs.Bool("any", false, "sign any file, not only a release manifest")
@@ -269,6 +273,8 @@ func run(args []string) error {
 		return packageCmd(args[1:])
 	case "push-chart":
 		return pushChart(args[1:])
+	case "license":
+		return licenseCmd(args[1:])
 	case "notes":
 		return notes(args[1:])
 	case "profiles":

@@ -12,6 +12,20 @@ output "release_key_arn" {
   value       = module.release_signing.key_arn
 }
 
+output "license_variables" {
+  description = "The variables the licence-issuing workflow reads (environment licensing; F-014 T-20)."
+  value = {
+    FAIR_LICENSE_KMS_KEY  = module.license_signing.kms_key
+    FAIR_LICENSE_ROLE_ARN = module.license_signing.signer_role_arn
+    FAIR_LICENSE_REGION   = var.region
+  }
+}
+
+output "license_key_arn" {
+  description = "The licence key."
+  value       = module.license_signing.key_arn
+}
+
 output "mirror_repositories" {
   description = "The mirror's repositories."
   value       = module.mirror.repository_urls

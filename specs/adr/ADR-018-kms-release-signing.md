@@ -1,5 +1,5 @@
 # ADR-018 KMS release signing: the AWS SDK for Go v2, in releasegen only
-Status: Accepted (Robert Former, 2026-11-20; F-012 T-06)
+Status: Accepted (Robert Former, 2026-11-20; F-012 T-06). Amendment 1 (the licence key, F-014 T-20) Proposed.
 Date: 2026-11-20
 
 ## Context
@@ -42,3 +42,18 @@ Use the **AWS SDK for Go v2**: `service/kms`, `service/sts` and `credentials/sts
 - `releasegen sign -kms KEY -region R` and `releasegen public` work in the release workflow (`.github/workflows/release-sign.yml`). Until the shared-services account and its key exist (F-012 T-12), they are exercised only against the fake in `internal/kmssign` tests.
 - If the SDK has to be replaced, only `internal/kmssign.Client` changes.
 - F-012 T-18 (2026-11-26): `cmd/accessctl` (just-in-time operator access, design §3.9) adds `service/ssoadmin` v1.52.4, `service/eks` v1.105.4 and `service/iam` v1.64.8, of the same SDK release as `service/kms` v1.62.4 (2026-11-05), so the core stays at v1.47.7. They are wrapped in `internal/accessctl` behind small interfaces with fakes in tests, with credentials only from the web identity token file and FIPS endpoints, as above. Only `cmd/accessctl` links them, and the SDK is linked only into `cmd/accessctl` and `cmd/releasegen` (`TestSDKLinkedOnlyIntoTools`, over `go list -deps ./cmd/...`).
+
+## Amendment 1 (2026-12-01, F-014 T-20): the licence key
+Status: Proposed (pending acceptance by Robert Former)
+
+**Context.** ADR-021 (F-014 OQ7) signs licences with a dedicated ECDSA P-256 key in KMS, never the release key, through this ADR's signer, so that no new SDK is linked; it leaves the key, its role and the signer's use for licences to this amendment. Two facts shape the role: `internal/kmssign` takes credentials only from a web identity token file (above), so the issuing principal must be a workflow with an OIDC token, not an operator's session; and a licence-issuing role must never be able to sign a release, nor the release workflow a licence.
+
+**Decision.**
+- **Key.** A second KMS key in the shared-services account, `alias/fair-license` (`infra/modules/license-signing`, wired in the `shared` root beside the release key): `ECC_NIST_P256`, `SIGN_VERIFY`, single region, 30-day deletion window, `prevent_destroy`, no grants. Its policy allows `kms:Sign` (`ECDSA_SHA_256` only), `GetPublicKey` and `DescribeKey` to its sign-only role alone and denies `kms:Sign` to every other principal, the release signer included; its administrators (`fair-license-key-admin` and the infrastructure role) manage it and never sign. The release key's policy already denies signing to everyone but the release signer, so neither signer can use the other's key.
+- **Role.** `fair-license-signer` (`FAIR_LICENSE_ROLE_ARN`), may only `DescribeKey`, `GetPublicKey` and `Sign` with the licence key. It trusts only `sts:AssumeRoleWithWebIdentity` from the account's GitHub OIDC provider with audience `sts.amazonaws.com` and, by `StringEquals` (no wildcard), the subject `repo:<repository>:environment:licensing:job_workflow_ref:<repository>/.github/workflows/license-issue.yml@refs/heads/main` (the repository's subject template, `infra/github/oidc.tf`). The protected environment `licensing` (`infra/github`, `license_reviewers`: one to six required reviewers, no self-review, no admin bypass, protected branches only) makes each signing wait for a second person's approval. The repository is the shared root's `license_repository` (default this repository).
+- **Signer.** Licences are signed with `releasegen sign -any -kms alias/fair-license -region R` through `internal/kmssign` unchanged (the same key-spec and signature checks); `releasegen public -kms alias/fair-license` gives the public half that `releasegen license key` adds to `internal/license/keys/keys.json` with its "issued until" date, and `releasegen license build` and `license file` make the licence and the file (`docs/formats/fair-license-file-v1.md`). Tests sign test licences with a throwaway PEM key through `releasegen sign -any -key`.
+
+**Consequences.**
+- No new module is linked; `internal/license`, which verifies, uses the standard library and `internal/releaseverify` alone.
+- The licence-issuing workflow (`license-issue.yml`) and the record of issued licences are vendor operations outside this repository's tasks (F-014 out of scope); until the workflow exists in the `licensing` environment, nobody can assume the role. Until the key is created (an apply of the `shared` root, never from here) and its public key is shipped in `keys.json`, a release verifies no licence.
+- The key is rotated as ADR-021 says: a new KMS key (a new alias target or a second module instance) whose public key ships one release before it signs; the old key stays in `keys.json` until every licence it signed has ended, and is disabled in KMS once its cutoff passes.

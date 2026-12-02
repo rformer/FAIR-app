@@ -22,3 +22,8 @@ output "oidc_subject" {
   description = "The sub claim the signer's trust policy accepts (StringLike)."
   value       = local.subject
 }
+
+output "oidc_provider_arn" {
+  description = "The account's GitHub Actions OIDC provider (the licence signer, modules/license-signing, trusts it too)."
+  value       = local.oidc_provider_arn
+}
