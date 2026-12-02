@@ -22,6 +22,7 @@ variable "required_checks" {
     "k8s-e2e",
     "fleet",
     "admission-e2e",
+    "helm-hook",
     "engine",
     "proto",
     "release-verify",

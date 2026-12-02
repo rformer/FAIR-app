@@ -319,6 +319,28 @@ jobs:
       - name: Admission and Flux end to end on kind
         run: scripts/admission-e2e.sh
 
+  # F-014 T-19 (F-014-AC-15, AC-19; design §3.2, §7): a bare helm install of
+  # the chart (no fairctl) on a kind cluster of its own is refused by the
+  # in-cluster preflight hook, and nothing else is created; the hook's
+  # read-only RBAC is deleted with it (TestHelmInstallRefusesInsecure).
+  helm-hook:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        env:
+          GOFIPS140: ""
+        with:
+          go-version-file: go.mod
+      - name: Install kind
+        run: go install sigs.k8s.io/kind@v0.33.0 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: A bare helm install refused by the in-cluster preflight
+        env:
+          FAIR_TEST_HELM_HOOK: "1"
+          GOFIPS140: v1.0.0
+        run: go test -count=1 -v -timeout 50m -run TestHelmInstallRefusesInsecure ./cmd/fairctl/
+
   # F-014 T-18c (F-014-AC-08 to AC-13; design §3.4, §3.6, §7): fairctl
   # install on a kind cluster of its own, every dependency bundled, the
   # bundled OpenBao initialized with Shamir shares to custodian files, from

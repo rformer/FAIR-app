@@ -45,11 +45,14 @@ const Redacted = "[redacted]"
 
 // Report is a preflight run's report (fair.preflight-report.v1).
 type Report struct {
-	Format    string           `json:"format"`
-	Release   string           `json:"release"`
-	Purpose   string           `json:"purpose"`
-	Mode      string           `json:"mode"`
-	Profile   string           `json:"profile,omitempty"`
+	Format  string `json:"format"`
+	Release string `json:"release"`
+	Purpose string `json:"purpose"`
+	Mode    string `json:"mode"`
+	Profile string `json:"profile,omitempty"`
+	// InCluster marks the chart's in-cluster hook (F-014 T-19): no install
+	// decisions, so no overrides, attestations or dependency checks.
+	InCluster bool             `json:"in_cluster,omitempty"`
 	Started   string           `json:"started"`
 	Finished  string           `json:"finished"`
 	Result    string           `json:"result"`

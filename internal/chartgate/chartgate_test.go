@@ -203,7 +203,7 @@ func TestGateRefuses(t *testing.T) {
 		{name: "changed RBAC object", reason: ReasonRBACChanged, subject: "ClusterRole//fair-preflight",
 			chart: func(t *testing.T, c string) {
 				edit(t, c, "hooks/preflight.yaml", func(s string) string {
-					s = strings.Replace(s, "[namespaces, nodes]", "[namespaces, nodes, secrets]", 1)
+					s = strings.Replace(s, "[namespaces, nodes,", "[namespaces, nodes, secrets,", 1)
 					return regexp.MustCompile(`(?m)^(\s*- )namespaces$`).ReplaceAllString(s, "${1}namespaces\n${1}secrets")
 				})
 			}},

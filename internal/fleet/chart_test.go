@@ -128,13 +128,60 @@ func chartObjects(t *testing.T, dir string, vals map[string]any) objects {
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	release := ""
 	for _, n := range names {
 		if strings.HasSuffix(n, "NOTES.txt") {
 			continue
 		}
+		if strings.HasSuffix(n, "/"+PreflightReleaseFile) {
+			release = out[n]
+			continue
+		}
 		addObjects(t, objs, out[n], n)
 	}
+	if release != "" {
+		checkPreflightRelease(t, release, objs)
+	}
 	return objs
+}
+
+// checkPreflightRelease (F-014 T-19): the in-cluster preflight's ConfigMap,
+// which every render's objects are compared without, holds exactly the
+// render's objects (each equal; the hooks of the platform's own files may
+// come along, which the preflight drops as Helm does) but the preflight's
+// own hook objects, as a hook created before the preflight Job and deleted
+// with it.
+func checkPreflightRelease(t *testing.T, text string, objs objects) {
+	t.Helper()
+	cm := objects{}
+	addObjects(t, cm, text, PreflightReleaseFile)
+	o, ok := cm["ConfigMap/fair-platform/"+PreflightRelease]
+	if len(cm) != 1 || !ok {
+		t.Fatalf("%s holds %d objects, not the ConfigMap %s", PreflightReleaseFile, len(cm), PreflightRelease)
+	}
+	ann := stripHelm(cloneJSON(o))
+	if ann["helm.sh/hook"] != "pre-install,pre-upgrade" || ann["helm.sh/hook-weight"] != "-15" ||
+		ann["helm.sh/hook-delete-policy"] != "before-hook-creation,hook-succeeded,hook-failed" {
+		t.Errorf("%s: hook annotations %v", PreflightRelease, ann)
+	}
+	text, _ = dig(o, "data", PreflightObjectsKey).(string)
+	carried := objects{}
+	addObjects(t, carried, text, PreflightObjectsKey)
+	for k, x := range objs {
+		if _, hook := dig(x, "metadata", "annotations", "helm.sh/hook").(string); !hook {
+			if _, ok := carried[k]; !ok {
+				t.Errorf("%s lacks %s", PreflightRelease, k)
+			}
+		}
+	}
+	for k, x := range carried {
+		if !reflect.DeepEqual(objs[k], x) {
+			t.Errorf("%s: %s is not the release's", PreflightRelease, k)
+		}
+		if name, _ := dig(x, "metadata", "name").(string); name == "fair-preflight" || strings.HasPrefix(k, "Job/") {
+			t.Errorf("%s carries the hook %s", PreflightRelease, k)
+		}
+	}
 }
 
 // stripHelm removes the chart's Helm annotations (hooks, resource policy):
@@ -397,7 +444,7 @@ func TestChartMatchesFleet(t *testing.T) {
 	}
 	pre := chartObjs["Job/fair-platform/fair-preflight"]
 	c0 := dig(pre, "spec", "template", "spec", "containers").([]any)[0]
-	if img := dig(c0, "image"); img != chartImages()[FairctlComponent] || !reflect.DeepEqual(dig(c0, "command"), []any{"fairctl", "preflight", "-in-cluster"}) {
+	if img := dig(c0, "image"); img != chartImages()[FairctlComponent] || !reflect.DeepEqual(dig(c0, "command"), []any{"/fairctl", "preflight", "-in-cluster"}) {
 		t.Errorf("preflight hook: %v %v", img, dig(c0, "command"))
 	}
 	for p, want := range map[string]any{"runAsNonRoot": true, "runAsUser": float64(65532)} {
@@ -753,6 +800,13 @@ func TestChartValuesSchema(t *testing.T) {
 		databaseSizeExpr: regexp.MustCompile(`^\s*size: ` + regexp.QuoteMeta(databaseSizeExpr) + `$`),
 	}
 	computedReads := map[string]string{airGappedTo: "network.internalCIDRs", databaseSizeExpr: "audit.storageQuota"}
+	// F-014 T-19: the in-cluster preflight's two computed values, reading no
+	// value: Helm's event at the hook's FAIR_PREFLIGHT_PURPOSE, and the
+	// release's templates included into its ConfigMap (no hook among them).
+	computed[HelmEventExpr] = regexp.MustCompile(`^\s*- \{name: FAIR_PREFLIGHT_PURPOSE, value: ` + regexp.QuoteMeta(HelmEventExpr) + `\}$`)
+	objectsRE := regexp.MustCompile(`^  ` + regexp.QuoteMeta(PreflightObjectsKey) + `: \{\{ list( \(include "` + ChartName +
+		`/templates/[a-z0-9-]+\.yaml" \.\))+ \| join "" \| toJson \}\}$`)
+	preflightLines := map[string]int{}
 	lineRE := regexp.MustCompile(`(^|[\s{,\[-])(value|image|imageName|cidr|host|replicas): \{\{ |hosts: \[\{\{ `)
 	exprRE := regexp.MustCompile(`^(\.Values\.[A-Za-z0-9.]+|print( (\.Values\.[A-Za-z0-9.]+|"[^"{}]*"))+) \| toJson$`)
 	read := map[string]bool{}
@@ -765,10 +819,20 @@ func TestChartValuesSchema(t *testing.T) {
 			return err
 		}
 		for i, line := range strings.Split(string(b), "\n") {
+			if strings.Contains(line, PreflightObjectsKey+": {{") {
+				if filepath.ToSlash(p) != filepath.ToSlash(filepath.Join(chart, "templates", PreflightReleaseFile)) || !objectsRE.MatchString(line) {
+					t.Errorf("%s:%d: the release's objects outside the preflight's ConfigMap: %s", p, i+1, line)
+				}
+				preflightLines[PreflightObjectsKey]++
+				continue
+			}
 			for expr, re := range computed {
 				if strings.Contains(line, expr) {
 					if !re.MatchString(line) {
 						t.Errorf("%s:%d: a computed value outside its field: %s", p, i+1, line)
+					}
+					if expr == HelmEventExpr {
+						preflightLines[expr]++
 					}
 					read[computedReads[expr]] = true
 					line = strings.ReplaceAll(line, expr, "")
@@ -804,6 +868,9 @@ func TestChartValuesSchema(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if preflightLines[PreflightObjectsKey] != 1 || preflightLines[HelmEventExpr] != 1 {
+		t.Errorf("the in-cluster preflight's computed values: %v, want each once", preflightLines)
 	}
 	for p, s := range leaves {
 		if !read[p] && s["type"] != "boolean" && p != "keyStore.kind" {

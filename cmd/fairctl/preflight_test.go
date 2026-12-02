@@ -69,9 +69,23 @@ func chartPackage(t *testing.T) (dir, keyFile string) {
 		all[tp.Name] = w.Mirrors[tp.Name]
 	}
 	src := filepath.Join(t.TempDir(), "chart")
+	// The chart carries the release manifest and platforms.json to the
+	// in-cluster preflight hook (T-19), as releasegen chart does.
+	man, err := os.ReadFile(filepath.Join(dir, releaseverify.ReleaseManifestFile)) // #nosec G304 -- the test's package
+	if err != nil {
+		t.Fatal(err)
+	}
+	plat, err := os.ReadFile(filepath.Join(repo, "deploy", "platforms.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := fleet.ManifestDigest(filepath.Join(dir, releaseverify.ReleaseManifestFile))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := fleet.RenderChart(fleet.ChartOptions{Options: fleet.Options{Release: "v1.2.3", Images: w.Images, Deploy: filepath.Join(repo, "deploy/k8s"),
 		Keys: filepath.Join(repo, "deploy/k8s/keys"), Mirror: mirror}, Hooks: filepath.Join(repo, "deploy/k8s/hooks"),
-		Bundled: filepath.Join(repo, "deploy/bundled")}, src); err != nil {
+		Bundled: filepath.Join(repo, "deploy/bundled"), ManifestDigest: digest, Manifest: man, Platforms: plat}, src); err != nil {
 		t.Fatal(err)
 	}
 	ch, err := loader.LoadDir(src)
@@ -447,7 +461,7 @@ func TestPreflightCommand(t *testing.T) {
 		for _, f := range []string{"package", "key", "decisions"} {
 			check(t, fairctl(t, nil, without(f)...), exitUsage, "-"+f+" is required")
 		}
-		check(t, fairctl(t, nil, append(args, "-in-cluster")...), exitUsage, "not yet available")
+		check(t, fairctl(t, nil, append(args, "-in-cluster")...), exitUsage, "-in-cluster takes no -")
 		check(t, fairctl(t, nil, append(args, "-mode", "on-prem")...), exitUsage, "-mode must be saas")
 		// A package that does not verify: refused before the cluster is read.
 		_, otherKey := chartPackage(t)

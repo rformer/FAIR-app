@@ -18,13 +18,15 @@ import (
 //
 //	releasegen chart -release VERSION -images FILE -out DIR [-deploy deploy/k8s]
 //	    [-keys deploy/k8s/keys] [-hooks deploy/k8s/hooks] [-manifest FILE]
+//	    [-platforms deploy/platforms.json]
 //	    [-bundled deploy/bundled] [-third-party deploy/third-party-images.json]
 //	    [-package DIR] [-registry REPO]
 //
 // images FILE is the release's {"component": "repository@sha256:<digest>"}
 // and must hold the OpenBao (agent sidecars) and fairctl (hooks) images;
 // -manifest names the signed release-manifest.json whose SHA-256 Chart.yaml
-// records; -bundled adds the bundled dependencies (F-014 T-08), whose
+// records and which, with -platforms, the in-cluster preflight hook reads
+// (F-014 T-19: the hook ConfigMap fair-preflight-release); -bundled adds the bundled dependencies (F-014 T-08), whose
 // images FILE must hold too (postgres, nats, versitygw, keycloak, openbao),
 // and whose third-party images are named by their mirrored copies under
 // <registry>/mirror (-registry: the release repository, default
@@ -39,6 +41,7 @@ func chart(args []string) error {
 	keys := fs.String("keys", "deploy/k8s/keys", "key store manifests")
 	hooks := fs.String("hooks", "deploy/k8s/hooks", "the chart's hook objects")
 	manifest := fs.String("manifest", "", "the signed release-manifest.json (\"\": none)")
+	platforms := fs.String("platforms", "deploy/platforms.json", "the supported platforms list, for the in-cluster preflight (\"\": none)")
 	bundled := fs.String("bundled", "deploy/bundled", "the bundled dependencies (\"\": none)")
 	third := fs.String("third-party", "deploy/third-party-images.json", "third-party images, named by their copies under "+fleet.DefaultRegistry+"/mirror (\"\": none)")
 	pkg := fs.String("package", "", "also write the packaged chart (.tgz) into this directory")
@@ -66,6 +69,14 @@ func chart(args []string) error {
 	}
 	if *manifest != "" {
 		if o.ManifestDigest, err = fleet.ManifestDigest(*manifest); err != nil {
+			return err
+		}
+		if o.Manifest, err = os.ReadFile(*manifest); err != nil { // #nosec G304 G703 -- release-pipeline operator input
+			return err
+		}
+	}
+	if *platforms != "" {
+		if o.Platforms, err = os.ReadFile(*platforms); err != nil { // #nosec G304 G703 -- release-pipeline operator input
 			return err
 		}
 	}

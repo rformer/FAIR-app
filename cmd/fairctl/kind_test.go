@@ -614,10 +614,9 @@ func (k *kindEnv) release(digests map[string]string) (pkg, keyFile string) {
 		t.Fatal(err)
 	}
 	// The chart, rendered as releasegen chart does, but without the
-	// in-cluster preflight hook (deploy/k8s/hooks) until F-014 T-19 gives
-	// `fairctl preflight -in-cluster` a body: today the hook answers "not yet
-	// available" and fails every helm install. fairctl install's own
-	// preflight (step 3) runs as ever; the iam-migrate hook is kept.
+	// in-cluster preflight hook (deploy/k8s/hooks): see kindHooks. fairctl
+	// install's own preflight (step 3) runs as ever; the iam-migrate hook
+	// is kept.
 	chartSrc := filepath.Join(k.tmp, "chart-src")
 	o := fleet.ChartOptions{Options: fleet.Options{Release: kindRelease, Images: images, Deploy: filepath.Join(k.root, "deploy", "k8s"),
 		Keys: filepath.Join(k.root, "deploy", "k8s", "keys"), Mirror: mirror}, Hooks: kindHooks(k.root),
@@ -672,21 +671,19 @@ func (k *kindEnv) release(digests map[string]string) (pkg, keyFile string) {
 	return pkg, keyFile
 }
 
-// kindHooks are the chart's hook objects for the kind release: none while
-// the in-cluster preflight is not yet available (F-014 T-19).
+// kindHooks are the chart's hook objects for the kind release: none yet.
+// The in-cluster preflight (F-014 T-19) runs without the install
+// decisions, so it refuses what kind meets only through them (overrides for
+// kindnet and the missing signature admission, Secrets encryption
+// attested), which fairctl install's own preflight accepts: until the hook
+// is given the decisions' overrides and attestations (an open design
+// decision, F-014 tasks.md T-19) the kind release leaves it out.
+// FAIR_KIND_PREFLIGHT_HOOK=1 renders it anyway.
 func kindHooks(root string) string {
-	src := must(os.ReadFile(filepath.Join(root, "cmd", "fairctl", "preflight.go"))) // #nosec G304 -- the repository's own file
-	if strings.Contains(string(src), "preflight -in-cluster is not yet available") {
+	if os.Getenv("FAIR_KIND_PREFLIGHT_HOOK") != "1" {
 		return ""
 	}
 	return filepath.Join(root, "deploy", "k8s", "hooks")
-}
-
-func must(b []byte, err error) []byte {
-	if err != nil {
-		panic(err)
-	}
-	return b
 }
 
 // superuser connects to the bundled database as its superuser through a

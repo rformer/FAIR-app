@@ -38,7 +38,10 @@ package fleet
 //
 // Hooks: the in-cluster preflight (deploy/k8s/hooks, weight -10) and the
 // iam-migrate Job with its ServiceAccount and egress policy (weight 0 and
-// -5) run before every install and upgrade. Namespaces are kept on
+// -5) run before every install and upgrade. The preflight reads the
+// release's rendered objects from the hook ConfigMap PreflightRelease
+// (F-014 T-19): every other template rendered with the same values, the
+// release manifest and platforms.json. Namespaces are kept on
 // uninstall (helm.sh/resource-policy: keep): they hold the customer's data.
 
 import (
@@ -270,6 +273,14 @@ type ChartOptions struct {
 	// and Mirror), the default of global.registry ("": DefaultRegistry). A
 	// dry run's release repository is not the product's (F-014 T-10).
 	Registry string
+	// Manifest is the release manifest file's content (release-manifest.json;
+	// nil for none), carried to the in-cluster preflight in PreflightRelease
+	// (F-014 T-19), whose image and RBAC checks compare with it. Its SHA-256
+	// must be ManifestDigest.
+	Manifest []byte
+	// Platforms is the release's platforms.json (nil for none), carried to
+	// the in-cluster preflight's kubernetes_version check.
+	Platforms []byte
 }
 
 func (o ChartOptions) registry() string {
@@ -447,6 +458,18 @@ func RenderChart(o ChartOptions, out string) error {
 			order = append(order, d.file)
 		}
 		files[d.file] = append(files[d.file], wrap(d.conds, text))
+	}
+	if o.Hooks != "" {
+		doc, err := preflightRelease(o, t, order)
+		if err != nil {
+			return err
+		}
+		text, err := t.template(doc)
+		if err != nil {
+			return fmt.Errorf("fleet: %s: %w", PreflightReleaseFile, err)
+		}
+		order = append(order, PreflightReleaseFile)
+		files[PreflightReleaseFile] = []string{"---\n" + text}
 	}
 	for _, v := range chartValues() {
 		if v.kind != kindSwitch && v.kind != kindKeyStore && !t.used[v.path] {
@@ -1018,6 +1041,11 @@ func (t *templater) env(item *yaml.Node, path []string) error {
 	}
 	if t.imageRE.MatchString(v.Value) {
 		return t.image(v, "")
+	}
+	if v.Value == HelmEventPlaceholder {
+		// The in-cluster preflight's purpose: Helm's event (F-014 T-19).
+		setToken(v, t.token(HelmEventExpr))
+		return nil
 	}
 	p, ok := ChartEnv[nm.Value]
 	if !ok {

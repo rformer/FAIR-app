@@ -208,6 +208,9 @@ type Options struct {
 	// the decisions). Nil runs the cluster alone: the dependency checks
 	// are reported not_applicable (fairctl always gives them).
 	Dependencies *Dependencies
+	// InCluster marks the chart's in-cluster hook (F-014 T-19; reported):
+	// no install decisions, so no overrides.
+	InCluster bool
 	// Timeout bounds each check (default 2 minutes, the scanner's).
 	Timeout time.Duration
 	Now     func() time.Time
@@ -240,7 +243,10 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	if timeout <= 0 {
 		timeout = 2 * time.Minute
 	}
-	rep := &Report{Format: Format, Release: o.Release, Purpose: o.Purpose, Mode: o.Mode, Profile: o.Profile, Started: stamp(now())}
+	rep := &Report{Format: Format, Release: o.Release, Purpose: o.Purpose, Mode: o.Mode, Profile: o.Profile, InCluster: o.InCluster, Started: stamp(now())}
+	if o.InCluster && len(o.Overrides) > 0 {
+		return nil, errors.New("preflight: the in-cluster preflight takes no overrides")
+	}
 
 	// The cluster first: unreachable is not a failed check.
 	if _, _, err := o.Live.List(ctx, kube.Namespaces, ""); err != nil && !errors.Is(err, kube.ErrForbidden) && !errors.Is(err, kube.ErrNotFound) {

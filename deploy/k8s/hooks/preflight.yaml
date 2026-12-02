@@ -1,15 +1,26 @@
-# F-014 T-06 (AC-03; design §3.2, OQ2): the in-cluster preflight, run by the
-# fair-platform chart before every install and upgrade (Helm hooks, weight
-# -10, before the iam-migrate hook at weight 0), so that a bare
-# `helm install` also refuses an insecure cluster. fairctl runs the same
-# checks from outside before it installs (design §3.7); T-19 settles the
-# in-cluster check set and its permissions. The hook's read-only RBAC is
-# created before the Job and deleted with it; it never reads Secrets.
+# F-014 T-06, T-19 (AC-15, AC-19; design §3.2, OQ2): the in-cluster
+# preflight, run by the fair-platform chart before every install and upgrade
+# (Helm hooks, weight -10, before the iam-migrate hook at weight 0), so that
+# a bare `helm install` also refuses an insecure cluster. fairctl runs the
+# same checks from outside before it installs (design §3.7).
+#
+# What the Job checks: the release's own rendered objects, which the chart
+# renders into the hook ConfigMap fair-preflight-release (internal/fleet
+# RenderChart: every template but the hooks, the release manifest the chart
+# was rendered with and its SHA-256, platforms.json), applied over the
+# cluster as the CLI preflight does (objreader.Overlay), with the registry of
+# checks of internal/preflight, purpose install or upgrade by Helm's event.
+# A bare Helm install has no install decisions: no overrides, attestations
+# or dependency checks (the report says in_cluster).
 #
 # Chart-only: internal/fleet's RenderChart reads this directory (the fleet
-# artifact and the release manifest's RBAC do not). Same hardening as every
-# other workload: non-root, read-only root, no capabilities, a short-lived
-# projected token, default deny with egress to the API server and DNS only.
+# artifact does not); the release manifest's RBAC lists the hook's
+# ClusterRole and binding as optional "hook". Same hardening as every other
+# workload: non-root, read-only root, no capabilities, a short-lived
+# projected token. Everything but the Job is created before it (weight -15)
+# and deleted with the hook, whether it succeeds or fails; the failed Job is
+# kept for its report (kubectl logs job/fair-preflight -n fair-platform) and
+# replaced by the next run.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -22,9 +33,11 @@ metadata:
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
 automountServiceAccountToken: false # the Job projects a short-lived token explicitly
 ---
-# What the cluster checks read: namespace labels (pod security admission),
-# nodes (FIPS), storage classes (encryption), the network plugin's
-# DaemonSet, cluster RBAC and admission policies. Never Secrets.
+# Read-only, exactly what the checks read (TestHookRBACCoversReads holds it
+# equal to the requests a preflight run makes): get and list, never watch,
+# never a write verb, never Secrets, no wildcard (TestSTRIDEF014ClusterRights).
+# OpenShift's APIServer configuration shows Secrets encryption at rest
+# (secret_store); DaemonSets in every namespace name the network plugin.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -36,20 +49,29 @@ metadata:
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
 rules:
   - apiGroups: [""]
-    resources: [namespaces, nodes]
-    verbs: [get, list, watch]
-  - apiGroups: [storage.k8s.io]
-    resources: [storageclasses]
-    verbs: [get, list, watch]
+    resources: [namespaces, nodes, pods, services, persistentvolumeclaims]
+    verbs: [get, list]
   - apiGroups: [apps]
     resources: [daemonsets]
-    verbs: [get, list, watch]
+    verbs: [get, list]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list]
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses]
+    verbs: [get, list]
   - apiGroups: [rbac.authorization.k8s.io]
-    resources: [clusterroles, clusterrolebindings]
-    verbs: [get, list, watch]
+    resources: [roles, rolebindings, clusterroles, clusterrolebindings]
+    verbs: [get, list]
   - apiGroups: [admissionregistration.k8s.io]
     resources: [validatingadmissionpolicies, validatingwebhookconfigurations]
-    verbs: [get, list, watch]
+    verbs: [get, list]
+  - apiGroups: [external-secrets.io]
+    resources: [externalsecrets]
+    verbs: [get, list]
+  - apiGroups: [config.openshift.io]
+    resources: [apiservers]
+    verbs: [get, list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -64,13 +86,15 @@ roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: fair-pr
 subjects:
   - { kind: ServiceAccount, name: fair-preflight, namespace: fair-platform }
 ---
-# Egress: the Kubernetes API server and DNS only (REPLACE_WITH_APISERVER_CIDR
-# as for the scanner). No ingress.
+# Egress: the Kubernetes API server and DNS; for an upgrade, the release's
+# endpoints the TLS probe reaches (as the scanner's policy) and the bundled
+# OpenBao's health endpoint (secret_store). No ingress.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: fair-preflight
   namespace: fair-platform
+  labels: { app.kubernetes.io/name: fair-preflight, app.kubernetes.io/part-of: fair-platform }
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
     helm.sh/hook-weight: "-15"
@@ -83,11 +107,23 @@ spec:
     - to:
         - ipBlock: { cidr: REPLACE_WITH_APISERVER_CIDR }
       ports: [{ port: 443, protocol: TCP }, { port: 6443, protocol: TCP }]
+    - to:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/part-of: fair-platform }
+      ports: [{ port: 8443, protocol: TCP }, { port: 9443, protocol: TCP }, { port: 4222, protocol: TCP }]
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: openbao }
+          podSelector:
+            matchLabels: { app.kubernetes.io/name: openbao }
+      ports: [{ port: 8200, protocol: TCP }]
+    - to:
+        - ipBlock: { cidr: REPLACE_WITH_INGRESS_CIDR }
+      ports: [{ port: 443, protocol: TCP }]
     - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
 ---
-# The preflight itself. A failed check fails the Job and so the install or
-# upgrade before anything else is applied; the failed Job is kept for its
-# report (kubectl logs job/fair-preflight -n fair-platform).
+# The preflight itself. A refused cluster fails the Job (exit 1, backoff 0)
+# and so the install or upgrade before anything else is applied.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -117,20 +153,22 @@ spec:
       containers:
         - name: preflight
           image: ghcr.io/rformer/fair-fairctl:REPLACE_WITH_DIGEST
-          command: ["fairctl", "preflight", "-in-cluster"]
+          command: ["/fairctl", "preflight", "-in-cluster"]
           env:
             - { name: FAIR_DEPLOYMENT_MODE, value: self-hosted }
-            - { name: FAIR_PLATFORM_NAMESPACES, value: fair-platform }
-            - { name: FAIR_FIPS_PROBE_NAMESPACE, value: fair-fips-probe }
+            # install or upgrade: the Helm event (RenderChart's one computed value here).
+            - { name: FAIR_PREFLIGHT_PURPOSE, value: REPLACE_WITH_HELM_EVENT }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
           resources:
             requests: { cpu: 50m, memory: 64Mi }
-            limits: { memory: 256Mi }
+            limits: { memory: 512Mi }
           volumeMounts:
             - { name: kube-api-access, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true }
+            - { name: release, mountPath: /etc/fair/release, readOnly: true }
+            - { name: openbao-ca, mountPath: /etc/openbao/ca, readOnly: true }
       volumes:
         - name: kube-api-access
           projected:
@@ -139,4 +177,16 @@ spec:
               - serviceAccountToken: { path: token, expirationSeconds: 600 }
               - configMap:
                   name: kube-root-ca.crt
+                  items: [{ key: ca.crt, path: ca.crt }]
+        - name: release
+          configMap: { name: fair-preflight-release, defaultMode: 0444 }
+        # The OpenBao key store's CA (fairctl's ConfigMap; absent with
+        # Kubernetes Secrets or before fairctl ran).
+        - name: openbao-ca
+          projected:
+            defaultMode: 0444
+            sources:
+              - configMap:
+                  name: openbao-ca
+                  optional: true
                   items: [{ key: ca.crt, path: ca.crt }]

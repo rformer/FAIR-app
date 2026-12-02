@@ -10,6 +10,7 @@ The report of a preflight run (F-014 T-13, T-14; AC-15 to AC-18, AC-21; design Â
 | `purpose` | `check` (`fairctl preflight` alone), `install` or `upgrade` |
 | `mode` | `saas`, `self-hosted` or `air-gapped` |
 | `profile` | The posture profile of the decisions (the FIPS hard floor follows its family) |
+| `in_cluster` | `true` for the chart's pre-install and pre-upgrade hook (`fairctl preflight -in-cluster`, F-014 T-19; absent otherwise): a bare Helm install has no install decisions, so no overrides (every failed finding refuses), no attestations and no dependency checks; the release's objects, manifest and `platforms.json` are the ones the chart carries in its hook ConfigMap `fair-preflight-release` |
 | `started`, `finished` | RFC 3339, UTC |
 | `result` | `passed` (no failure; findings not assessed before install may be listed), `passed_with_overrides` (every failed finding overridden), `refused` (a failed finding not overridden, or a check that could not run) |
 | `checks[]` | Every check of the registry, in its order: the drift checks (`source: drift`, F-015's catalog, also run by the drift scanner) then the preflight-only checks (`source: preflight`) |

@@ -44,6 +44,23 @@ var dialCluster = func(o kube.KubeconfigOptions) (scanner.Reader, error) {
 	return kube.New(cfg)
 }
 
+// dialInCluster connects with the pod's projected service-account token
+// and the cluster's CA (the hook's; tests replace it).
+var dialInCluster = func() (scanner.Reader, error) {
+	cfg, err := kube.InCluster()
+	if err != nil {
+		return nil, err
+	}
+	cfg.UserAgent = "fairctl-preflight"
+	return kube.New(cfg)
+}
+
+// The in-cluster files (tests replace them).
+var (
+	inClusterDir       = preflight.InClusterDir
+	inClusterOpenBaoCA = preflight.InClusterOpenBaoCA
+)
+
 // failure is a command's failure: its exit code, error code and message.
 type failure struct {
 	exit      int
@@ -220,14 +237,19 @@ func preflightCmd(e *env, args []string) int {
 	if fs.NArg() != 0 {
 		return out.Fail(name, exitUsage, installer.CodeUsage, "usage: fairctl preflight "+argsOf(name))
 	}
+	if *inCluster {
+		for _, f := range []string{"decisions", "package", "key", "mode", "kubeconfig", "context"} {
+			if fs.Lookup(f).Value.String() != "" {
+				return out.Fail(name, exitUsage, installer.CodeUsage, "-in-cluster takes no -"+f+": the hook reads the release the chart carries, with no decisions (no overrides)")
+			}
+		}
+		return preflightInCluster(e, out)
+	}
 	var d *installer.Decisions
 	if p := fs.Lookup("decisions").Value.String(); p != "" {
 		if d, code, ok = loadDecisions(out, name, p); !ok {
 			return code
 		}
-	}
-	if *inCluster {
-		return out.Fail(name, exitUsage, installer.CodeNotAvailable, "preflight -in-cluster is not yet available in this build")
 	}
 	pkg := fs.Lookup("package").Value.String()
 	for flagName, v := range map[string]string{"decisions": fs.Lookup("decisions").Value.String(), "package": pkg, "key": *keyFile} {
@@ -275,18 +297,100 @@ func preflightCmd(e *env, args []string) int {
 	return exitOK
 }
 
+// preflightInCluster is the chart's pre-install and pre-upgrade hook
+// (F-014 T-19; AC-15, AC-19; design §3.2): the same registry of checks as
+// `fairctl preflight`, over the cluster read with the hook's projected
+// service-account token (read-only RBAC deleted with the hook) and the
+// release's objects the chart rendered into the hook's ConfigMap; purpose
+// install or upgrade by Helm's event (FAIR_PREFLIGHT_PURPOSE), the mode
+// the chart's (FAIR_DEPLOYMENT_MODE). There are no install decisions: no
+// overrides (every failed finding refuses), no attestations, no dependency
+// checks; the report says in_cluster. It prints the report to the Job's
+// log and exits 1 when refused, so Helm stops before anything else is
+// applied.
+func preflightInCluster(e *env, out *installer.Output) int {
+	const name = "preflight"
+	purpose := e.getenv("FAIR_PREFLIGHT_PURPOSE")
+	if purpose != preflight.PurposeInstall && purpose != preflight.PurposeUpgrade {
+		return out.Fail(name, exitUsage, installer.CodeUsage, fmt.Sprintf("FAIR_PREFLIGHT_PURPOSE is %q, not install or upgrade (the chart's hook sets it)", purpose))
+	}
+	mode := e.getenv("FAIR_DEPLOYMENT_MODE")
+	if mode != preflight.ModeSelfHosted && mode != preflight.ModeAirGapped {
+		return out.Fail(name, exitUsage, installer.CodeUsage, fmt.Sprintf("FAIR_DEPLOYMENT_MODE is %q, not self-hosted or air-gapped (the chart's hook sets it)", mode))
+	}
+	rel, err := preflight.ReadInClusterRelease(inClusterDir)
+	if err != nil {
+		return out.Fail(name, exitUsage, installer.CodeUsage, err.Error())
+	}
+	live, err := dialInCluster()
+	if err != nil {
+		return out.Fail(name, exitUsage, installer.CodeUsage, "in-cluster: "+err.Error())
+	}
+	s := preflight.ScannerSettings(rel.Objects)
+	cl := preflight.ClusterOptions{Platforms: rel.Platforms, KeyStore: preflight.KeyStoreOf(rel.Objects)}
+	if cl.KeyStore.Kind == preflight.KeyStoreOpenBao {
+		ca, err := os.ReadFile(inClusterOpenBaoCA) // #nosec G304 -- the hook's mounted ConfigMap
+		switch {
+		case err == nil:
+			cl.KeyStore.CA = ca
+		case !errors.Is(err, os.ErrNotExist):
+			return out.Fail(name, exitUsage, installer.CodeUsage, "the OpenBao CA: "+err.Error())
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), preflightTimeout)
+	defer cancel()
+	rep, err := preflight.Run(ctx, preflight.Options{Live: live, Objects: rel.Objects, Scope: s.Scope,
+		Config:  checks.Config{Manifest: rel.Manifest, PSADefault: s.PSADefault, IngressEndpoints: s.IngressEndpoints},
+		Release: rel.Release, Purpose: purpose, Mode: mode, Cluster: cl, InCluster: true})
+	if errors.Is(err, preflight.ErrUnreachable) {
+		return out.Fail(name, installer.ExitUnreachable, installer.CodeUnreachable, err.Error())
+	} else if err != nil {
+		return out.Fail(name, exitUsage, installer.CodeUsage, err.Error())
+	}
+	id, err := preflight.NewRunID()
+	if err != nil {
+		return out.Fail(name, exitUsage, installer.CodeUsage, err.Error())
+	}
+	rec, err := rep.Record(id)
+	if err != nil {
+		return out.Fail(name, exitRefused, installer.CodeRefused, err.Error())
+	}
+	if out.JSON {
+		if err := out.Document(preflightOutput{Command: name, RunID: rec.RunID, Digest: rec.Digest, Report: rep}); err != nil {
+			say(e.stderr, "fairctl preflight: %v\n", err)
+		}
+	} else {
+		writePreflight(out, rep, rec)
+	}
+	if rep.Result == preflight.Refused {
+		return exitRefused
+	}
+	return exitOK
+}
+
 // writePreflight prints a report as plain lines, one fact per line.
 func writePreflight(out *installer.Output, r *preflight.Report, rec *preflight.Record) {
 	out.Fact("release", r.Release)
 	out.Fact("purpose", r.Purpose)
 	out.Fact("mode", r.Mode)
+	if r.InCluster {
+		out.Line("in-cluster: the chart's hook, without install decisions: no overrides, attestations or dependency checks (fairctl install gives them)")
+	}
 	if r.Profile != "" {
 		out.Fact("profile", r.Profile)
+	}
+	inMode := map[string]bool{}
+	for _, c := range preflight.Checks() {
+		inMode[c.ID] = c.AppliesTo(r.Mode)
 	}
 	for _, c := range r.Checks {
 		switch c.Result {
 		case preflight.ResultNotApplicable:
-			out.Line("skip: %s (not in mode %s)", c.ID, r.Mode)
+			if inMode[c.ID] {
+				out.Line("skip: %s (a dependency check: no install decisions)", c.ID)
+			} else {
+				out.Line("skip: %s (not in mode %s)", c.ID, r.Mode)
+			}
 			continue
 		case preflight.ResultPassed:
 			out.Result(true, "%s: %s", c.ID, c.Title)

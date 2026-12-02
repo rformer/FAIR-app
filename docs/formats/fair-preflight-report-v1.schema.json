@@ -12,6 +12,7 @@
     "purpose": { "enum": ["check", "install", "upgrade"] },
     "mode": { "enum": ["saas", "self-hosted", "air-gapped"] },
     "profile": { "type": "string" },
+    "in_cluster": { "const": true },
     "started": { "type": "string", "format": "date-time" },
     "finished": { "type": "string", "format": "date-time" },
     "result": { "enum": ["passed", "passed_with_overrides", "refused"] },
