@@ -87,7 +87,13 @@ type Verified struct {
 	// Digest is the hex SHA-256 of the licence's canonical bytes (what
 	// was signed), for records and messages.
 	Digest string
+	// Signature is the file's signature (base64 ASN.1 DER), stored with
+	// the licence (install.license, F-014 T-21).
+	Signature string
 }
+
+// Canonical is the licence's canonical bytes (what was signed).
+func (v *Verified) Canonical() ([]byte, error) { return Encode(v.License) }
 
 // Verify checks a licence file (design §3.9): its signature by a shipped
 // key valid for its issued_at, its form, the installation, the mode, and
@@ -151,7 +157,7 @@ func (v *Verifier) Verify(file []byte, want Expect) (*Verified, error) {
 	if now := v.now(); now.Before(l.NotBeforeTime()) {
 		return nil, refuse(ReasonNotYetValid, "licence %s is valid from %s (now %s)", l.LicenseID, l.NotBefore, now.UTC().Format(TimeLayout))
 	}
-	return &Verified{License: &l, KeyID: f.KeyID, Digest: digest}, nil
+	return &Verified{License: &l, KeyID: f.KeyID, Digest: digest, Signature: f.Signature}, nil
 }
 
 func (v *Verifier) now() time.Time {

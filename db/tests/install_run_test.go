@@ -12,12 +12,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/rformer/fair-app/internal/authn/saml/samltest"
 	inst "github.com/rformer/fair-app/internal/installer"
 	"github.com/rformer/fair-app/internal/installrun"
+	"github.com/rformer/fair-app/internal/license"
+	"github.com/rformer/fair-app/internal/license/licensetest"
 	"github.com/rformer/fair-app/internal/posture"
 	"github.com/rformer/fair-app/internal/preflight"
 	"github.com/rformer/fair-app/pkg/settings"
@@ -152,10 +155,32 @@ func (c *fakeConfigMaps) DeleteConfigMap(context.Context, string, string) error 
 	return nil
 }
 
-type fakeLicense struct{}
+// fakeLicense is the install's licence: one test licence for every run
+// of the test binary (the same digest on every resume), verified with its
+// throwaway key.
+type fakeLicense struct{ v *license.Verified }
 
-func (fakeLicense) License(context.Context) (installrun.License, error) {
-	return installrun.License{InstallationID: testInstallation, CustomerID: "acme"}, nil
+func (f fakeLicense) License(context.Context) (installrun.License, error) {
+	return installrun.License{InstallationID: testInstallation, CustomerID: "acme", Verified: f.v}, nil
+}
+
+var (
+	installLicenseOnce sync.Once
+	installLicense     fakeLicense
+)
+
+func testInstallLicense(t *testing.T) fakeLicense {
+	t.Helper()
+	installLicenseOnce.Do(func() {
+		iss := licensetest.New(t)
+		file := iss.Issue(t, licensetest.License("lic-install-1", testInstallation, time.Now().Add(400*24*time.Hour)))
+		v, err := iss.Verifier(nil).Verify(file, license.Expect{Mode: license.ModeSelfHosted})
+		if err != nil {
+			t.Fatal(err)
+		}
+		installLicense = fakeLicense{v}
+	})
+	return installLicense
 }
 
 // installSteps are the bodies of steps 1 to 7 over fakes: a verified
@@ -200,7 +225,7 @@ func newInstallRun(t *testing.T, e *env, dir string, d *inst.Decisions, f *fakeP
 	}
 	db := installrun.DatabaseFunc(func(ctx context.Context) (*pgx.Conn, error) { return pgx.ConnectConfig(ctx, migratorConfig(t, e)) })
 	r := &installrun.Run{Decisions: d, Recorder: inst.NewRecorder(lg, cm, inst.ProgressOf(entries)), Facts: facts, DB: db,
-		License: fakeLicense{}, Cluster: f, BreakGlassDir: filepath.Join(dir, "codes"), ReportDir: dir}
+		License: testInstallLicense(t), Cluster: f, BreakGlassDir: filepath.Join(dir, "codes"), ReportDir: dir}
 	return r, func() { _ = lg.Close() }
 }
 
@@ -287,6 +312,8 @@ func TestInstallResume(t *testing.T) {
 		"SELECT count(*) || ':' || min(state) || ':' || min(mode) FROM install.installation":                     "1:open:self-hosted",
 		"SELECT count(*) || ':' || min(kind) || ':' || min(outcome) || ':' || min(release) FROM install.release": "1:install:succeeded:1.2.3",
 		"SELECT count(*) FROM install.report":                                                                                   "1",
+		"SELECT count(*) || ':' || min(license_id) || ':' || min(installed_by) FROM install.license":                            "1:lic-install-1:operator:Jane Admin",
+		"SELECT install.license_state()":                                                                                        "valid",
 		"SELECT count(*) FROM install.decision":                                                                                 strconv.Itoa(nDecisions),
 		"SELECT count(*) FROM install.decision WHERE attested":                                                                  "3",
 		"SELECT count(*) FROM install.preflight":                                                                                strconv.Itoa(nPreflight),
@@ -314,7 +341,7 @@ func TestInstallResume(t *testing.T) {
 	resumes := strconv.Itoa(len(points))
 	for typ, want := range map[string]string{
 		"install.completed": "1", "idp.bootstrapped": "1", "user.admin_bootstrapped": "1", "posture.seeded": "1", "risk.currency_set": "1",
-		"posture.k8s_access_granted": "1", "breakglass.enabled": "1", "posture.deployment_exception_created": "1",
+		"posture.k8s_access_granted": "1", "breakglass.enabled": "1", "posture.deployment_exception_created": "1", "license.installed": "1",
 		"install.decision_recorded": strconv.Itoa(nDecisions), "install.attested": "3", "install.resumed": resumes,
 		"install.preflight_run": strconv.Itoa(nPreflight), "install.preflight_override": strconv.Itoa(nPreflight),
 	} {

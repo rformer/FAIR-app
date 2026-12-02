@@ -922,6 +922,48 @@ events:
     bu: required
     attributes: [reason]
     description: "An archived library entry was restored (F-003 T-09, AC-22)"
+  - type: license.expired
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [license_id, not_after]
+    description: "The installation's licence reached its end (not_after); the system keeps working fully through the grace period (F-014 T-21, AC-26, AC-28)"
+  - type: license.grace_started
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [grace_ends, license_id, not_after]
+    description: "The licence's 30-day grace period started; the Platform Admins are notified (F-014 T-21, AC-26, AC-28)"
+  - type: license.installed
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [digest, key_id, license_id, not_after, not_before, state, updates_until]
+    description: "The installation's first licence was verified offline and recorded (fairctl install, fairctl license install or the Posture API) (F-014 T-21, AC-22, AC-27, AC-28)"
+  - type: license.limited_ended
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [license_id, new_license_id, not_after]
+    description: "A new licence was installed while the installation was in the limited state, which ends at once (F-014 T-21, AC-27, AC-28)"
+  - type: license.limited_started
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [license_id, not_after]
+    description: "The licence's grace period ended without a new licence: the installation is in the limited state; security and governance continue (F-014 T-21, AC-26, AC-28)"
+  - type: license.refused
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [reason_code]
+    description: "A licence file was refused (unsigned, altered, another key, installation or mode, not yet valid), with the reason, never the file (F-014 T-21, AC-23, AC-28)"
+  - type: license.replaced
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [digest, key_id, license_id, not_after, not_before, previous_license_id, state, updates_until]
+    description: "A new licence replaced the current one, applied at once without a restart (F-014 T-21, AC-27, AC-28)"
   - type: key.db_context_registered
     category: configuration
     severities: [high]

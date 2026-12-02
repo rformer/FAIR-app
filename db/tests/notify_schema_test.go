@@ -20,7 +20,7 @@ func TestNotifySchema(t *testing.T) {
 	if got := len(e.install.Kinds.Added); got != len(notify.Kinds) {
 		t.Fatalf("install synced %d kinds, want %d", got, len(notify.Kinds))
 	}
-	if got := e.adminQuery("SELECT count(*) FILTER (WHERE mandatory) || '/' || count(*) FILTER (WHERE security) || '/' || count(*) FROM notify.kind"); got != "14/7/25" { // F-014 T-16: deployment_exception.expiring
+	if got := e.adminQuery("SELECT count(*) FILTER (WHERE mandatory) || '/' || count(*) FILTER (WHERE security) || '/' || count(*) FROM notify.kind"); got != "17/7/28" { // F-014 T-16: deployment_exception.expiring; T-21: license.expiring, license.grace, license.limited
 		t.Errorf("kinds mandatory/security/total = %s", got)
 	}
 
@@ -105,7 +105,7 @@ func TestNotifySchema(t *testing.T) {
 
 	// The outboxes: notify_definer reads them and marks them delivered, and
 	// changes nothing else.
-	for _, ob := range []string{"iam", "posture", "estimate", "acceptance"} {
+	for _, ob := range []string{"iam", "posture", "estimate", "acceptance", "install"} {
 		if got := e.adminState("SET ROLE notify_definer; UPDATE " + ob + ".notice_outbox SET delivered_at = now() WHERE false"); got != "ok" {
 			t.Errorf("%s outbox delivered_at: %s", ob, got)
 		}

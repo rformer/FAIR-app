@@ -15,6 +15,7 @@ import (
 	"github.com/rformer/fair-app/internal/authn"
 	"github.com/rformer/fair-app/internal/authn/breakglass"
 	"github.com/rformer/fair-app/internal/dbbootstrap"
+	"github.com/rformer/fair-app/internal/install"
 	"github.com/rformer/fair-app/internal/installer"
 	"github.com/rformer/fair-app/internal/keys"
 	"github.com/rformer/fair-app/internal/posture"
@@ -42,7 +43,7 @@ const IDPClientSecretPath = keys.MountRoot + "/" + keys.SecretsDir + "/idp-clien
 // The parts of step 8, in order, each committed on its own and each
 // idempotent (an interrupted step 8 runs again from the first).
 const (
-	PartInstallation = "record:installation" // install.begin_install (licence, mode, release record)
+	PartInstallation = "record:installation" // install.begin_install (mode, release record), then the licence (install.install_license)
 	PartMode         = "record:mode"         // posture.set_deployment_mode
 	PartMACKey       = "record:mac_key"      // dbbootstrap.InstallMACKey
 	PartSeed         = "record:seed"         // posture seed
@@ -127,18 +128,25 @@ func recordInstallation(ctx context.Context, conn *pgx.Conn, _ audit.Emitter, r 
 	if r.Facts.Release == nil {
 		return errors.New("no verified release is recorded (step verify)")
 	}
-	if r.License == nil {
-		return fmt.Errorf("the licence (F-014 T-20, T-21): %w", ErrNotAvailable)
-	}
-	lic, err := r.License.License(ctx)
+	// F-014 T-21: the decisions' licence, verified offline; it gives the
+	// installation its identifier and is recorded with it (T-18d moves
+	// this part into step 5, after the migrations).
+	lic, err := r.VerifyLicense(ctx)
 	if err != nil {
-		return fmt.Errorf("the licence: %w", err)
+		return err
 	}
 	rel := r.Facts.Release
 	var id string
 	if err := conn.QueryRow(ctx, "SELECT install.begin_install($1, $2, $3, $4, $5, $6, $7)::text", lic.InstallationID, lic.CustomerID,
 		r.Decisions.Mode, rel.Release, rel.ManifestDigest, nullable(rel.PackageDigest), r.operator()).Scan(&id); err != nil {
 		return err
+	}
+	st, err := install.StoreAsOperator(ctx, conn, lic.Verified, r.operator(), "")
+	if err != nil {
+		return r.licenseRefused(err)
+	}
+	if st.Outcome != "unchanged" {
+		r.say("licence %s %s (%s)", st.LicenseID, st.Outcome, st.State)
 	}
 	return r.AddFact(FactInstallation, Installation{InstallationID: lic.InstallationID, CustomerID: lic.CustomerID, ReleaseID: id})
 }

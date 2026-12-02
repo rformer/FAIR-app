@@ -493,6 +493,15 @@ func run() error {
 	if reportStore != nil {
 		srv.AddReadinessCheck(server.Every(time.Minute, server.ReadinessCheck{Name: "report_store", Check: reportStore.CheckVersioned, Degraded: true}))
 	}
+	// F-014 T-21 (AC-27): the licence state, kept for install.LicenseTTL and
+	// forgotten when install.license.changed arrives, so a new licence
+	// applies without a restart (T-22's gate reads it). Reported, never
+	// gating readiness.
+	licenses := install.NewLicenseCache(install.LicenseStateReader(pool), install.LicenseTTL)
+	srv.AddReadinessCheck(server.ReadinessCheck{Name: "license", Degraded: true, Check: func(ctx context.Context) error {
+		_, err := licenses.State(ctx)
+		return err
+	}})
 	if engineClient != nil {
 		srv.AddReadinessCheck(server.Every(time.Minute, server.ReadinessCheck{Name: "engine", Degraded: true, Check: func(ctx context.Context) error {
 			_, err := engineClient.Info(ctx, &enginev1.InfoRequest{})
@@ -511,6 +520,10 @@ func run() error {
 			defer nc.Close()
 			// F-014 T-18a (D-OQ13): an installation state change is seen at once.
 			if _, err := nc.Subscribe(server.SubjectInstallState, func([]byte) { srv.ForgetInstallState() }); err != nil {
+				return fmt.Errorf("nats: %w", err)
+			}
+			// F-014 T-21: a new licence or a licence state change is seen at once.
+			if _, err := nc.Subscribe(install.SubjectLicenseChanged, func([]byte) { licenses.Forget() }); err != nil {
 				return fmt.Errorf("nats: %w", err)
 			}
 			if _, err := nc.Subscribe(authz.SubjectScopeChanged, func(data []byte) {

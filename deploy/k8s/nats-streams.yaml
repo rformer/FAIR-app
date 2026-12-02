@@ -25,8 +25,8 @@ data:
     [
       {
         "name": "FAIR_IAM",
-        "description": "iam's outbox topics: scope changes, revoked sessions, deactivated users, break-glass sign-ins, installation state changes",
-        "subjects": ["iam.scope.changed", "iam.session.revoked", "iam.user.deactivated", "iam.breakglass.login", "iam.install.state_changed"],
+        "description": "iam's outbox topics: scope changes, revoked sessions, deactivated users, break-glass sign-ins, installation state and licence changes",
+        "subjects": ["iam.scope.changed", "iam.session.revoked", "iam.user.deactivated", "iam.breakglass.login", "iam.install.state_changed", "install.license.changed"],
         "retention": "limits",
         "storage": "file",
         "discard": "old",

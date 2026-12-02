@@ -27,7 +27,7 @@ type Kind struct {
 
 // Sources are the outboxes notify.collect reads (§3.1), and notify itself
 // (test messages).
-var Sources = []string{"estimate", "acceptance", "posture", "iam", "finding", "register", "report", "integration", "notify"}
+var Sources = []string{"estimate", "acceptance", "posture", "iam", "finding", "register", "report", "integration", "install", "notify"}
 
 // Kinds are the release's notice kinds (design §3.1; OQ5).
 var Kinds = []Kind{
@@ -59,6 +59,11 @@ var Kinds = []Kind{
 	{"integration.run_failed", "integration", "integration.run_failed", false, false, "An integration's connector failed three runs in a row"},
 	// F-011 T-13: a control a scenario of yours relies on is no longer in place.
 	{"control.lapsed", "integration", "control.lapsed", false, false, "A control a scenario of yours relies on is no longer in place"},
+	// F-014 T-21: the licence's end approaches, has passed, or its grace
+	// ended (to the Platform Admins: holders of license.manage).
+	{"license.expiring", "install", "license.expiring", true, false, "The platform licence ends soon"},
+	{"license.grace", "install", "license.grace", true, false, "The platform licence has ended; its grace period has started"},
+	{"license.limited", "install", "license.limited", true, false, "The licence's grace period has ended; new work is limited until a licence is installed"},
 	{"notify.test", "notify", "test", false, false, "A test message"},
 }
 

@@ -26,11 +26,15 @@ const maxDecisions = 1 << 20
 // interactive prompts would ask, in a file. Credentials are never values,
 // only the paths of files that hold them.
 type Decisions struct {
-	Format       string       `yaml:"format"`
-	Operator     string       `yaml:"operator"` // the operator's stated name (events: operator:<name>)
-	Mode         string       `yaml:"mode"`     // saas, self-hosted or air-gapped
-	Profile      string       `yaml:"profile"`  // a built-in posture profile
-	Currency     string       `yaml:"currency"` // ISO 4217
+	Format   string `yaml:"format"`
+	Operator string `yaml:"operator"` // the operator's stated name (events: operator:<name>)
+	Mode     string `yaml:"mode"`     // saas, self-hosted or air-gapped
+	Profile  string `yaml:"profile"`  // a built-in posture profile
+	Currency string `yaml:"currency"` // ISO 4217
+	// LicenseFile is the path of the licence file (fair.license-file.v1;
+	// F-014 T-21): verified offline against the mode, it gives the
+	// installation its identifier. A path, never the licence itself.
+	LicenseFile  string       `yaml:"license_file"`
 	IDP          IDP          `yaml:"idp"`
 	Admin        Admin        `yaml:"admin"`
 	Scanner      Scanner      `yaml:"scanner"`
@@ -505,6 +509,7 @@ func (d *Decisions) Check() []Problem {
 	}
 	match("profile", d.Profile, profileRE, "a profile name")
 	match("currency", d.Currency, currencyRE, "an ISO 4217 code (three capital letters)")
+	file("license_file", d.LicenseFile, true)
 
 	switch d.IDP.Kind {
 	case "saml":

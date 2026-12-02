@@ -66,6 +66,7 @@ var itemNoun = map[string]string{
 	"integration_run":  "the proposed changes",
 	"integration":      "the integration",
 	"scenario":         "the scenario",
+	"license":          "the licence on the Security Posture page",
 	"test":             "the platform",
 }
 

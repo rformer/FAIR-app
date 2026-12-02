@@ -38,9 +38,6 @@ type Provisioning struct {
 // the install stops at step 4 (exit 2, not available), resumable.
 var provision = func(*env, *installer.Decisions, kubeFlags) (Provisioning, error) { return Provisioning{}, nil }
 
-// licenses gives the install's licence (F-014 T-20, T-21); nil until then.
-var licenses installrun.Licenses
-
 // kubeFlags are the cluster flags' values.
 type kubeFlags struct {
 	kubeconfig, context string
@@ -176,8 +173,18 @@ func installCmd(e *env, args []string) int {
 		out.Fact("release", got.manifest.Release)
 		return r.RecordRelease(installrun.Release{Release: got.manifest.Release, ManifestDigest: got.manifestDigest, PackageDigest: got.packageDigest})
 	})
-	steps[installer.StepDecisions] = installrun.StepFunc(func(_ context.Context, r *installrun.Run) error {
-		return r.RecordDecisionsFile(hex.EncodeToString(sum[:]))
+	steps[installer.StepDecisions] = installrun.StepFunc(func(ctx context.Context, r *installrun.Run) error {
+		if err := r.RecordDecisionsFile(hex.EncodeToString(sum[:])); err != nil {
+			return err
+		}
+		// F-014 T-21: the licence, verified offline against the mode before
+		// anything is created (and again where it is recorded).
+		lic, err := r.VerifyLicense(ctx)
+		if err != nil {
+			return failed(exitRefused, installer.CodeRefused, err.Error())
+		}
+		out.Fact("license", lic.Verified.License.LicenseID+" (installation "+lic.InstallationID+")")
+		return nil
 	})
 	steps[installer.StepPreflight] = installrun.StepFunc(func(ctx context.Context, r *installrun.Run) error {
 		got, err := verifyOnce()
@@ -258,8 +265,14 @@ func openRun(out *installer.Output, logFile string, d *installer.Decisions, prov
 	if !out.JSON {
 		progressOut = out
 	}
+	v, err := licenseVerifier()
+	if err != nil {
+		_ = lg.Close()
+		return nil, nil, err
+	}
+	lic := installrun.FileLicense{Path: d.Path(d.LicenseFile), Mode: d.Mode, Verifier: v}
 	return &installrun.Run{Decisions: d, Recorder: installer.NewRecorder(lg, prov.ConfigMaps, installer.ProgressOf(entries)), Facts: facts,
-		DB: prov.DB, License: licenses, Cluster: prov.Cluster, BreakGlassDir: filepath.Join(dir, "fair-breakglass-codes"), ReportDir: dir,
+		DB: prov.DB, License: lic, Cluster: prov.Cluster, BreakGlassDir: filepath.Join(dir, "fair-breakglass-codes"), ReportDir: dir,
 		Out: progressOut}, lg, nil
 }
 

@@ -42,6 +42,9 @@ var Subjects = []string{
 	// F-014 T-18a: the installation state changed (install.set_state;
 	// server.SubjectInstallState, D-OQ13).
 	"iam.install.state_changed",
+	// F-014 T-21: a licence was installed or its state changed
+	// (install.license_changed; install.SubjectLicenseChanged).
+	"install.license.changed",
 }
 
 // RiverSchema holds River's tables (migrations 0007, 0008).

@@ -16,6 +16,7 @@ F-014 T-12 (design §3.4, AC-14). `fairctl install -decisions FILE` and `fairctl
 | `mode` | `saas`, `self-hosted` or `air-gapped` |
 | `profile` | a built-in posture profile |
 | `currency` | ISO 4217, e.g. `USD` |
+| `license_file` | the path of the licence file (`fair.license-file.v1`, `docs/formats/fair-license-file-v1.md`), required: verified offline with the release's licence keys against `mode` before anything is created (step `decisions`), recorded with the installation, whose identifier it gives (design §3.9; F-014 T-21). A path, never the licence's content |
 | `idp` | `kind` (`saml`: `metadata_file`; `oidc`: `issuer`, `client_id`, `client_secret_file`; `keycloak`: the bundled Keycloak), `name`, `domains` |
 | `admin` | the first Platform Admin: `email`, `subject` (their IdP subject) |
 | `scanner` | `access`: `grant` (with `manifest_sha256`, the permission manifest accepted) or `decline` |
@@ -56,6 +57,7 @@ operator: Jane Admin
 mode: self-hosted
 profile: fedramp-moderate
 currency: USD
+license_file: licence/fair-license.json
 idp:
   kind: oidc
   name: Corporate SSO

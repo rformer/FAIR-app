@@ -67,6 +67,7 @@ func decisionsFile(t *testing.T, r *strings.Replacer) string {
 	if err := os.WriteFile(p, []byte(doc), 0o600); err != nil { // #nosec G703 -- a test file in t.TempDir()
 		t.Fatal(err)
 	}
+	writeTestLicense(t, filepath.Dir(p)) // F-014 T-21: the example's license_file
 	return p
 }
 
@@ -116,7 +117,8 @@ func TestFairctlOutput(t *testing.T) {
 	}
 
 	for _, c := range commands {
-		if c.name == "verify" || c.name == "version" || c.name == "preflight" || c.name == "install" || c.name == "install remove" { // their own tests
+		if c.name == "verify" || c.name == "version" || c.name == "preflight" || c.name == "install" || c.name == "install remove" ||
+			c.name == "license install" || c.name == "license show" { // their own tests
 			continue
 		}
 		t.Run(c.name, func(t *testing.T) {

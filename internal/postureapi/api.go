@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/rformer/fair-app/internal/license"
 	"github.com/rformer/fair-app/internal/posture"
 	"github.com/rformer/fair-app/internal/server"
 	"github.com/rformer/fair-app/pkg/audit"
@@ -51,6 +52,9 @@ type API struct {
 	Publish posture.Publisher // optional
 	// ExportKey signs OSCAL exports (T-35); without it exports answer 503.
 	ExportKey *ecdsa.PrivateKey
+	// License verifies licence files (F-014 T-21); nil: the release's
+	// embedded licence keys.
+	License *license.Verifier
 
 	rootMu sync.Mutex
 	root   string // the root BU once read; a failed read is retried
@@ -97,6 +101,9 @@ var routes = []route{
 	{"GET", "/deployment-exceptions/{id}", (*API).deploymentException},
 	{"POST", "/deployment-exceptions/{id}/renew", (*API).renewDeploymentException},
 	{"POST", "/deployment-exceptions/{id}/apply", (*API).applyDeploymentRenewal},
+	// F-014 T-21: the licence.
+	{"GET", "/license", (*API).licenseStatus},
+	{"PUT", "/license", (*API).putLicense},
 }
 
 // Routes lists "METHOD /path" of every route (for the OpenAPI document).

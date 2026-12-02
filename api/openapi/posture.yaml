@@ -39,6 +39,33 @@ components:
       required: true
       schema: { type: string, minLength: 8, maxLength: 128 }
   schemas:
+    LicenseStatus:
+      type: object
+      required: [state, license, history]
+      properties:
+        state: { enum: [valid, expiring, grace, limited, none] }
+        installation_id: { type: [string, "null"] }
+        mode: { type: [string, "null"] }
+        license:
+          type: [object, "null"]
+          properties:
+            license_id: { type: string }
+            customer: { type: object, properties: { id: { type: string }, name: { type: string } } }
+            installation_id: { type: string }
+            modes: { type: array, items: { type: string } }
+            issued_at: { type: string }
+            not_before: { type: string, format: date-time }
+            not_after: { type: string, format: date-time }
+            updates_until: { type: string, format: date }
+            named_users: { type: [integer, "null"], description: Shown and reported, never enforced }
+            grace_ends: { type: string, format: date-time }
+            days_left: { type: integer }
+            key_id: { type: string }
+            digest: { type: string }
+            installed_at: { type: string, format: date-time }
+            installed_by: { type: string, description: "operator:<name> (fairctl) or the user's id" }
+            events: { type: array, items: { type: object, properties: { kind: { type: string }, at: { type: string, format: date-time } } } }
+        history: { type: array, items: { type: object } }
     Error:
       type: object
       required: [error]
@@ -154,6 +181,7 @@ tags:
   - { name: exceptions, description: "Exceptions and renewals" }
   - { name: exports, description: "OSCAL exports" }
   - { name: k8s-access, description: "Kubernetes-access consent" }
+  - { name: license, description: "The licence (F-014)" }
   - { name: overlay, description: "The Restricted BU overlay" }
   - { name: profiles, description: "Security profiles" }
   - { name: registry, description: "The settings registry" }
@@ -501,3 +529,36 @@ paths:
         "200": { description: The new exception, content: { application/json: { schema: { $ref: "#/components/schemas/DeploymentException" } } } }
         "404": { $ref: "#/components/responses/Error" }
         "409": { description: "No pending renewal, not yet approved, or no longer renewable (not_applicable)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /license:
+    get:
+      operationId: licenseStatus
+      tags: [license]
+      summary: "The licence's state (valid, expiring, grace, limited, none), dates and identifiers, its recorded transitions and the licences installed before it; never the signature (F-014 T-21, AC-25)"
+      x-permission: posture.view
+      responses:
+        "200": { description: The licence, content: { application/json: { schema: { $ref: "#/components/schemas/LicenseStatus" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: putLicense
+      tags: [license]
+      x-audit-events: [license.installed, license.replaced, license.limited_ended, license.refused]
+      summary: "Install a licence file (fair.license-file.v1), verified offline against the installation and mode and applied at once, without a restart (F-014 T-21, AC-22, AC-23, AC-27); the same licence again changes nothing"
+      x-permission: license.manage
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [license_file, reason]
+              properties:
+                license_file: { type: object, description: "The licence file (fair.license-file.v1: license, signature, key_id)" }
+                reason: { type: string, maxLength: 1000 }
+      responses:
+        "200": { description: "Installed, replaced or unchanged, with the licence's status", content: { application/json: { schema: { type: object, required: [outcome, status], properties: { outcome: { enum: [installed, replaced, unchanged] }, status: { $ref: "#/components/schemas/LicenseStatus" } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "No installation is recorded (not_installed)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "422": { description: "The licence is refused (license_refused), with the reason: malformed, unsigned, unknown_key, key_not_valid, signature, invalid, other_installation, mode_not_permitted, not_yet_valid", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }

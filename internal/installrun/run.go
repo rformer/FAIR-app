@@ -33,6 +33,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/rformer/fair-app/internal/installer"
+	"github.com/rformer/fair-app/internal/license"
 	"github.com/rformer/fair-app/internal/preflight"
 	"github.com/rformer/fair-app/pkg/audit"
 )
@@ -112,6 +113,9 @@ func (f DatabaseFunc) Connect(ctx context.Context) (*pgx.Conn, error) { return f
 type License struct {
 	InstallationID string
 	CustomerID     string
+	// Verified is the licence verified offline (FileLicense), recorded
+	// with the installation (install.install_license, F-014 T-21).
+	Verified *license.Verified
 }
 
 // Licenses gives the install's licence, verified (F-014 T-20, T-21).
@@ -137,7 +141,7 @@ type Run struct {
 	Recorder  *installer.Recorder // the log and the ConfigMap
 	Facts     Facts               // read from the log (ReadFacts), extended by the steps
 	DB        Database            // nil until the provisioning supplies it
-	License   Licenses            // nil until licences exist (T-20, T-21)
+	License   Licenses            // the decisions' licence file (FileLicense, F-014 T-21)
 	Cluster   ClusterAttester     // nil until the provisioning supplies it
 	// BreakGlassDir receives the break-glass enrollment codes (one 0600
 	// file per holder), never printed or logged.

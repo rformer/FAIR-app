@@ -71,8 +71,8 @@ func init() {
 		{"install remove", "[-decisions FILE] [-log FILE]", "remove what an unfinished install created", installRemoveCmd},
 		planned("status", "", "show the installation's state and steps", spec{flags: clusterFlags}),
 		planned("report", "", "print the install report", spec{flags: clusterFlags}),
-		planned("license install", "FILE", "install a licence file", spec{flags: clusterFlags, args: 1}),
-		planned("license show", "", "show the licence's state", spec{flags: clusterFlags}),
+		{"license install", "-decisions FILE [-reason TEXT] LICENSE_FILE", "verify a licence file offline and apply it at once", licenseInstallCmd},
+		{"license show", "-decisions FILE", "show the licence's state and dates", licenseShowCmd},
 		planned("upgrade", "-package DIR [-override CHECK:SUBJECT=REASON]", "upgrade to the package's release",
 			spec{required: []string{"package"}, flags: clusterFlags, more: func(fs *flag.FlagSet) {
 				pkgFlag(fs)

@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "fairctl-license.schema.json",
+  "title": "fairctl license install|show -output json",
+  "description": "F-014 T-21 (design §3.9, §6.2, AC-54): the licence's status after `license install` (with what the install did) or for `license show`, as install.license_status() gives it: never the signature. A refusal prints fairctl-error.schema.json instead.",
+  "type": "object",
+  "required": ["command", "ok", "status"],
+  "additionalProperties": false,
+  "properties": {
+    "command": { "enum": ["license install", "license show"] },
+    "ok": { "const": true },
+    "outcome": { "enum": ["installed", "replaced", "unchanged"] },
+    "status": {
+      "type": "object",
+      "required": ["state", "license", "history"],
+      "additionalProperties": false,
+      "properties": {
+        "state": { "enum": ["valid", "expiring", "grace", "limited", "none"] },
+        "installation_id": { "type": ["string", "null"] },
+        "mode": { "type": ["string", "null"] },
+        "license": {
+          "type": ["object", "null"],
+          "required": ["license_id", "installation_id", "modes", "not_before", "not_after", "updates_until", "grace_ends", "days_left", "key_id", "digest", "installed_at", "installed_by", "events"],
+          "properties": {
+            "license_id": { "type": "string" },
+            "customer": { "type": "object" },
+            "installation_id": { "type": "string" },
+            "modes": { "type": "array", "items": { "enum": ["saas", "self-hosted", "air-gapped"] } },
+            "issued_at": { "type": "string" },
+            "not_before": { "type": "string" },
+            "not_after": { "type": "string" },
+            "updates_until": { "type": "string" },
+            "named_users": { "type": ["integer", "null"] },
+            "grace_ends": { "type": "string" },
+            "days_left": { "type": "integer" },
+            "key_id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "installed_at": { "type": "string" },
+            "installed_by": { "type": "string" },
+            "events": { "type": "array", "items": { "type": "object", "required": ["kind", "at"] } }
+          }
+        },
+        "history": { "type": "array", "items": { "type": "object" } }
+      }
+    }
+  }
+}

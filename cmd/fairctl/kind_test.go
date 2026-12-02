@@ -38,6 +38,7 @@ import (
 	"github.com/rformer/fair-app/internal/fleet"
 	"github.com/rformer/fair-app/internal/installer"
 	"github.com/rformer/fair-app/internal/installrun"
+	"github.com/rformer/fair-app/internal/license"
 	"github.com/rformer/fair-app/internal/preflight"
 	provisionpkg "github.com/rformer/fair-app/internal/provision"
 	"github.com/rformer/fair-app/internal/releasemanifest"
@@ -200,6 +201,7 @@ operator: Kind Test
 mode: self-hosted
 profile: enterprise-baseline
 currency: USD
+license_file: licence/fair-license.json
 idp:
   kind: keycloak
   name: Bundled Keycloak
@@ -259,6 +261,7 @@ dependencies:
 		}
 	}
 	writeDecisions(nil)
+	writeTestLicense(t, filepath.Dir(dec), license.ModeSelfHosted) // F-014 T-21
 	vars := map[string]string{"KUBECONFIG": k.kubeconfig}
 	var outputs []string
 	keep := func(r result) result { outputs = append(outputs, r.stdout, r.stderr); return r }
