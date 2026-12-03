@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -65,6 +66,10 @@ type Cluster interface {
 	// IssuerKeys returns the cluster's service-account token issuer and
 	// its public keys (the JWKS of /openid/v1/jwks).
 	IssuerKeys(ctx context.Context) (issuer string, jwks []byte, err error)
+	// ServiceAccountToken requests a token for a ServiceAccount
+	// (TokenRequest) with one audience, valid for ttl; it is never
+	// written anywhere.
+	ServiceAccountToken(ctx context.Context, namespace, name, audience string, ttl time.Duration) (string, error)
 	// Pods names the running pods a label selector matches.
 	Pods(ctx context.Context, namespace, selector string) ([]string, error)
 }
@@ -485,6 +490,20 @@ func ready(p corev1.Pod) bool {
 		}
 	}
 	return false
+}
+
+// ServiceAccountToken implements Cluster.
+func (k *Kube) ServiceAccountToken(ctx context.Context, namespace, name, audience string, ttl time.Duration) (string, error) {
+	secs := int64(ttl / time.Second)
+	tr, err := k.cs.CoreV1().ServiceAccounts(namespace).CreateToken(ctx, name, &authenticationv1.TokenRequest{
+		Spec: authenticationv1.TokenRequestSpec{Audiences: []string{audience}, ExpirationSeconds: &secs}}, metav1.CreateOptions{})
+	if err != nil {
+		return "", fmt.Errorf("provision: a token for ServiceAccount %s/%s: %w", namespace, name, err)
+	}
+	if tr.Status.Token == "" {
+		return "", fmt.Errorf("provision: no token for ServiceAccount %s/%s", namespace, name)
+	}
+	return tr.Status.Token, nil
 }
 
 // IssuerKeys implements Cluster.

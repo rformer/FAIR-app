@@ -47,6 +47,7 @@ type fakeCluster struct {
 	forwards   []string
 	jobFails   bool
 	issuerJWKS []byte
+	saTokens   []string // ServiceAccount tokens issued
 }
 
 func newFakeCluster(t *testing.T) *fakeCluster {
@@ -177,6 +178,22 @@ func (f *fakeCluster) ForwardPod(_ context.Context, ns, pod string, port int) (s
 
 func (f *fakeCluster) IssuerKeys(context.Context) (string, []byte, error) {
 	return "https://kubernetes.default.svc.cluster.local", f.issuerJWKS, nil
+}
+
+// ServiceAccountToken issues "jwt|<namespace>/<name>|<audience>" for an
+// applied ServiceAccount, recorded in saTokens.
+func (f *fakeCluster) ServiceAccountToken(_ context.Context, ns, name, aud string, ttl time.Duration) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.objs["ServiceAccount/"+ns+"/"+name] == nil {
+		return "", fmt.Errorf("serviceaccounts %q not found", name)
+	}
+	if ttl < 10*time.Minute {
+		return "", errors.New("expiration seconds below 600")
+	}
+	tok := fmt.Sprintf("jwt|%s/%s|%s|%d", ns, name, aud, len(f.saTokens))
+	f.saTokens = append(f.saTokens, tok)
+	return tok, nil
 }
 
 type fakeBao struct {

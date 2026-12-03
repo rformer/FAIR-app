@@ -44,8 +44,12 @@ import (
 // OpenBao's root token is held in memory while fairctl runs (the
 // configuration of step 4, the role passwords of steps 5 and 8) and
 // revoked when it ends (Env.Close). A resumed install generates a root
-// token from the custodian files (sys/generate-root) and revokes it
-// likewise. Nothing here writes a key or a token anywhere else.
+// token from the custodian files through the authenticated
+// sys/generate-root-token endpoints (F-014 T-18e: logged in as the
+// ServiceAccount openbao/fairctl-generate-root, openbao.go's
+// generateRootAccess; the unauthenticated sys/generate-root endpoints stay
+// off) and revokes it likewise. Nothing here writes a key or a token
+// anywhere else.
 
 // The bundled OpenBao's objects (deploy/bundled/openbao).
 const (
@@ -78,16 +82,23 @@ type BaoInit struct {
 	RecoveryThreshold int `json:"recovery_threshold,omitempty"`
 }
 
-// BaoServer is one bundled OpenBao server's unauthenticated bootstrap API
-// (BaoHTTP; tests use a fake).
+// BaoServer is one bundled OpenBao server's bootstrap API (BaoHTTP; tests
+// use a fake): the unauthenticated seal endpoints, the JWT login, and the
+// authenticated root-token generation.
 type BaoServer interface {
 	SealStatus(ctx context.Context) (BaoSealStatus, error)
 	// Init returns the shares (base64: unseal keys, or the recovery keys
 	// with a KMS seal) and the root token.
 	Init(ctx context.Context, req BaoInit) (shares []string, root string, err error)
 	Unseal(ctx context.Context, share string) (BaoSealStatus, error)
-	// GenerateRoot generates a root token from threshold shares.
-	GenerateRoot(ctx context.Context, shares []string) (string, error)
+	// Login logs in at auth/kubernetes with role and a ServiceAccount
+	// token and returns OpenBao's token.
+	Login(ctx context.Context, role, jwt string) (string, error)
+	// GenerateRoot generates a root token from threshold shares through
+	// sys/generate-root-token, authenticated with token.
+	GenerateRoot(ctx context.Context, token string, shares []string) (string, error)
+	// RevokeSelf revokes token.
+	RevokeSelf(ctx context.Context, token string) error
 }
 
 // BaoHTTP is BaoServer over HTTPS (TLS 1.2 or later, the bundled OpenBao's
@@ -114,6 +125,11 @@ func NewBaoHTTP(address string, ca []byte) (*BaoHTTP, error) {
 }
 
 func (b *BaoHTTP) call(ctx context.Context, method, path string, body, out any) error {
+	return b.callAs(ctx, "", method, path, body, out)
+}
+
+// callAs is call with an OpenBao token (none when empty).
+func (b *BaoHTTP) callAs(ctx context.Context, token, method, path string, body, out any) error {
 	var rd io.Reader
 	if body != nil {
 		j, err := json.Marshal(body)
@@ -130,6 +146,9 @@ func (b *BaoHTTP) call(ctx context.Context, method, path string, body, out any) 
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("X-Vault-Token", token)
 	}
 	resp, err := b.client.Do(req) // #nosec G704 -- as above; no redirects followed
 	if err != nil {
@@ -185,31 +204,57 @@ func (b *BaoHTTP) Unseal(ctx context.Context, share string) (BaoSealStatus, erro
 	return s, err
 }
 
-// GenerateRoot implements BaoServer: an attempt with a one-time password
-// (an earlier, unfinished attempt is cancelled first), the shares, then
-// the encoded token decoded with the password.
-func (b *BaoHTTP) GenerateRoot(ctx context.Context, shares []string) (string, error) {
-	_ = b.call(ctx, http.MethodDelete, "sys/generate-root/attempt", nil, nil)
-	var at struct {
-		Nonce string `json:"nonce"`
-		OTP   string `json:"otp"`
+// Login implements BaoServer.
+func (b *BaoHTTP) Login(ctx context.Context, role, jwt string) (string, error) {
+	var r struct {
+		Auth struct {
+			ClientToken string `json:"client_token"`
+		} `json:"auth"`
 	}
-	if err := b.call(ctx, http.MethodPut, "sys/generate-root/attempt", map[string]any{}, &at); err != nil {
+	if err := b.call(ctx, http.MethodPut, "auth/"+AuthPath+"/login", map[string]any{"role": role, "jwt": jwt}, &r); err != nil {
 		return "", err
 	}
-	if at.Nonce == "" || at.OTP == "" {
+	if r.Auth.ClientToken == "" {
+		return "", errors.New("provision: OpenBao's login returned no token")
+	}
+	return r.Auth.ClientToken, nil
+}
+
+// RevokeSelf implements BaoServer.
+func (b *BaoHTTP) RevokeSelf(ctx context.Context, token string) error {
+	return b.callAs(ctx, token, http.MethodPut, "auth/token/revoke-self", map[string]any{}, nil)
+}
+
+// GenerateRoot implements BaoServer over OpenBao 2.6's authenticated
+// sys/generate-root-token endpoints: an attempt with a one-time password
+// (an earlier, unfinished attempt is cancelled first), the shares, then
+// the encoded token decoded with the password.
+func (b *BaoHTTP) GenerateRoot(ctx context.Context, token string, shares []string) (string, error) {
+	_ = b.callAs(ctx, token, http.MethodDelete, "sys/generate-root-token/attempt", nil, nil)
+	var at struct {
+		Data struct {
+			Nonce string `json:"nonce"`
+			OTP   string `json:"otp"`
+		} `json:"data"`
+	}
+	if err := b.callAs(ctx, token, http.MethodPut, "sys/generate-root-token/attempt", map[string]any{}, &at); err != nil {
+		return "", err
+	}
+	if at.Data.Nonce == "" || at.Data.OTP == "" {
 		return "", errors.New("provision: OpenBao's root generation returned no one-time password")
 	}
 	for _, s := range shares {
 		var up struct {
-			Complete     bool   `json:"complete"`
-			EncodedToken string `json:"encoded_token"`
+			Data struct {
+				Complete     bool   `json:"complete"`
+				EncodedToken string `json:"encoded_token"`
+			} `json:"data"`
 		}
-		if err := b.call(ctx, http.MethodPut, "sys/generate-root/update", map[string]any{"key": s, "nonce": at.Nonce}, &up); err != nil {
+		if err := b.callAs(ctx, token, http.MethodPut, "sys/generate-root-token/update", map[string]any{"key": s, "nonce": at.Data.Nonce}, &up); err != nil {
 			return "", err
 		}
-		if up.Complete {
-			return DecodeRootToken(up.EncodedToken, at.OTP)
+		if up.Data.Complete {
+			return DecodeRootToken(up.Data.EncodedToken, at.Data.OTP)
 		}
 	}
 	return "", errors.New("provision: OpenBao's root generation did not complete with the threshold of shares")
@@ -564,12 +609,7 @@ func (e *Env) bundledOpenBao(ctx context.Context, apply bool) error {
 	}
 	base := "https://" + addr
 	if e.baoToken == "" {
-		s, err := e.baoServer(base, ca)
-		if err != nil {
-			stop()
-			return err
-		}
-		if e.baoToken, err = s.GenerateRoot(ctx, keys); err != nil {
+		if e.baoToken, err = e.generateRoot(ctx, base, ca, keys); err != nil {
 			stop()
 			return err
 		}
@@ -581,7 +621,31 @@ func (e *Env) bundledOpenBao(ctx context.Context, apply bool) error {
 		return err
 	}
 	e.KV, e.OpenBao, e.baoCA, e.baoStop = kv, admin, ca, stop
-	return nil
+	// Later runs' access to sys/generate-root-token, set up (again) while
+	// this run holds a root token (F-014 T-18e).
+	return e.generateRootAccess(ctx)
+}
+
+// generateRoot generates this run's root token (F-014 T-18e): a token for
+// the ServiceAccount openbao/fairctl-generate-root, a login with the
+// generate-root role, the root-token generation with the custodians'
+// shares, then the login's token revoked. Neither token is written
+// anywhere.
+func (e *Env) generateRoot(ctx context.Context, base string, ca []byte, keys []string) (string, error) {
+	s, err := e.baoServer(base, ca)
+	if err != nil {
+		return "", err
+	}
+	jwt, err := e.Cluster.ServiceAccountToken(ctx, credentials.NSOpenBao, GenerateRootSA, GenerateRootAudience, generateRootJWTTTL)
+	if err != nil {
+		return "", err
+	}
+	login, err := s.Login(ctx, GenerateRootRole, jwt)
+	if err != nil {
+		return "", fmt.Errorf("%w (OpenBao is initialized, but fairctl cannot log in with role %s to generate a root token: docs/install/keys.md)", err, GenerateRootRole)
+	}
+	defer func() { _ = s.RevokeSelf(context.WithoutCancel(ctx), login) }()
+	return s.GenerateRoot(ctx, login, keys)
 }
 
 // baoPods waits for the StatefulSet's servers to run (sealed servers run

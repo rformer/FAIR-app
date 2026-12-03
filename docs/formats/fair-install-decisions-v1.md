@@ -37,7 +37,7 @@ The bundled OpenBao (`dependencies.openbao.bundled: true`, `key_store.kind: open
 - `shamir`: `shares` (1 to 10), `threshold` (2 to `shares`; 1 only with a single share) and `custodians`, one output path per share. `fairctl install` initializes OpenBao and writes each unseal key share to its custodian path as a new file, mode 0600, never printing or logging one. The install is refused if a custodian file already exists or its directory is accessible to anyone but its owner (POSIX mode bits: none for group or others). Keep the shares apart (removable media, one per custodian): after an OpenBao server restarts, `threshold` custodians unseal it (docs/install/keys.md).
 - `kms`: auto-unseal through the customer's KMS or HSM: `seal_file` (an HCL file holding one `seal` block, which refers to its credentials as `/openbao/seal/<file name>`), `credential_files` (at most 8, mounted at `/openbao/seal/<file name>`), `egress_cidrs` (1 to 8 IPv4 ranges, OpenBao's only egress beyond its peers; private ones when air-gapped) and `recovery` (`shares`, `threshold`, `custodians` as above, for the recovery keys).
 
-fairctl keeps OpenBao's root token in memory only and revokes it when the command ends; a resumed install generates a short-lived one from the custodian files (`sys/generate-root`) and revokes it likewise.
+fairctl keeps OpenBao's root token in memory only and revokes it when the command ends; a resumed install generates one from the custodian files through OpenBao's authenticated `sys/generate-root-token` endpoints, logged in as the ServiceAccount `openbao/fairctl-generate-root` (docs/install/keys.md), and revokes it likewise. No field is needed for it.
 
 ```yaml
 dependencies:

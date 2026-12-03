@@ -411,6 +411,11 @@ func TestBundledManifests(t *testing.T) {
 	if regexp.MustCompile(`tls_disable\s*=\s*(true|1|"true")|seal\s+"|pgp_keys`).MatchString(bao) {
 		t.Error("openbao.hcl: TLS off, a seal outside D-OQ9's or PGP keys")
 	}
+	// F-014 T-18e: the unauthenticated generate-root and rekey endpoints
+	// keep OpenBao's default (off); fairctl uses sys/generate-root-token.
+	if regexp.MustCompile(`(?m)^[^#\n]*disable_unauthed_[a-z_]+_endpoints`).MatchString(bao) {
+		t.Error("openbao.hcl: an unauthenticated generate-root or rekey endpoint setting (the default keeps them off)")
+	}
 	db := bundled["Cluster/fair-data/fair-db"]
 	if dig(db, "spec", "postgresql", "parameters", "ssl_min_protocol_version") != "TLSv1.2" || dig(db, "spec", "postgresUID") != float64(65532) ||
 		dig(db, "spec", "postgresGID") != float64(65532) || dig(db, "spec", "certificates", "serverTLSSecret") == nil ||

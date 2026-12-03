@@ -131,7 +131,21 @@ With `dependencies.openbao.bundled` (F-014 T-18c, D-OQ9) `fairctl install` initi
 - **Shamir shares.** Each unseal key share is written to its custodian path as a new file, mode 0600, and nowhere else: never printed, logged or recorded. The install refuses a custodian path whose file exists or whose directory is open to group or others. fairctl unseals the three servers itself during the install.
 - **KMS seal.** The seal stanza and its credential files become the Secrets `openbao-seal` and `openbao-seal-credentials` in namespace `openbao` (the StatefulSet mounts them), with the egress rule `openbao-egress-kms`; OpenBao unseals itself. The recovery key shares go to their custodian paths like Shamir shares.
 
-OpenBao's root token exists only in fairctl's memory while it runs and is revoked when it ends; a resumed install generates a short-lived one from the custodian files (`sys/generate-root`) and revokes it too. To administer OpenBao later, the custodians generate a root token the same way and revoke it afterwards.
+OpenBao's root token exists only in fairctl's memory while it runs and is revoked when it ends. A resumed install or a later run generates one from the custodian files through OpenBao's authenticated `sys/generate-root-token` endpoints (F-014 T-18e; the deprecated unauthenticated `sys/generate-root` endpoints stay off, OpenBao 2.6's default): with the administrator's cluster access fairctl requests a ten-minute token for the ServiceAccount `openbao/fairctl-generate-root` (audience `openbao-generate-root`), logs in at `auth/kubernetes` with role `fair-generate-root` (a five-minute OpenBao token whose only policy, `fair-generate-root`, allows the root-token generation and revoking itself), generates the root token with the threshold of shares, revokes the login at once and the root token when it ends. Nothing is written anywhere; the generation still needs the shares.
+
+To administer OpenBao later, the custodians do the same and revoke the root token afterwards:
+
+```sh
+kubectl -n openbao port-forward svc/openbao 8200:8200 &
+export BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=openbao-ca.crt
+bao write -field=token auth/kubernetes/login role=fair-generate-root \
+  jwt="$(kubectl -n openbao create token fairctl-generate-root --audience openbao-generate-root --duration 10m)" | bao login -
+bao operator generate-root -init        # then each custodian: bao operator generate-root (a share each)
+bao operator generate-root -decode=ENCODED -otp=OTP | bao login -
+# ... administer, then: bao token revoke -self
+```
+
+If an install was interrupted between OpenBao's initialization and its configuration (the role `fair-generate-root` missing), nothing has been stored in OpenBao yet: delete the `openbao` StatefulSet's PersistentVolumeClaims and the custodian files, and run the install again.
 
 **Unsealing after a restart (Shamir).** An OpenBao server that restarts (a node drain, an upgrade, a crash) comes back sealed and is not ready; the platform's agents keep serving their last rendered files until their tokens expire, then their pods fail to refresh. Threshold custodians unseal each sealed server:
 

@@ -199,30 +199,12 @@ func (e *Env) configureOpenBao(ctx context.Context) error {
 			return err
 		}
 	}
-	auths, _, err := a.Read(ctx, "sys/auth")
+	kind, err := e.authMethod(ctx, a)
 	if err != nil {
-		return err
-	}
-	kind := "jwt"
-	if m, ok := auths[AuthPath+"/"].(map[string]any); ok {
-		kind = str(m, "type")
-	} else if err := a.Write(ctx, "sys/auth/"+AuthPath, map[string]any{"type": "jwt",
-		"description": "FAIR Risk Platform agents: projected ServiceAccount tokens validated offline (fairctl)"}); err != nil {
 		return err
 	}
 	switch kind {
 	case "jwt":
-		issuer, jwks, err := e.Cluster.IssuerKeys(ctx)
-		if err != nil {
-			return err
-		}
-		pems, err := JWKSToPEM(jwks)
-		if err != nil {
-			return err
-		}
-		if err := a.Write(ctx, "auth/"+AuthPath+"/config", map[string]any{"jwt_validation_pubkeys": pems, "bound_issuer": issuer}); err != nil {
-			return err
-		}
 		for _, r := range credentials.Roles() {
 			if err := a.Write(ctx, "auth/"+AuthPath+"/role/fair-"+r.Name, map[string]any{
 				"role_type": "jwt", "user_claim": "sub", "bound_audiences": []string{AgentAudience},
@@ -258,6 +240,104 @@ func (e *Env) configureOpenBao(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+// authMethod makes sure an auth method is mounted at auth/kubernetes (a
+// JWT method when there is none) and, for a JWT method, writes its
+// configuration: the cluster's service-account issuer and its keys. It
+// returns the method's type.
+func (e *Env) authMethod(ctx context.Context, a OpenBaoAdmin) (string, error) {
+	auths, _, err := a.Read(ctx, "sys/auth")
+	if err != nil {
+		return "", err
+	}
+	kind := "jwt"
+	if m, ok := auths[AuthPath+"/"].(map[string]any); ok {
+		kind = str(m, "type")
+	} else if err := a.Write(ctx, "sys/auth/"+AuthPath, map[string]any{"type": "jwt",
+		"description": "FAIR Risk Platform agents: projected ServiceAccount tokens validated offline (fairctl)"}); err != nil {
+		return "", err
+	}
+	if kind != "jwt" {
+		return kind, nil
+	}
+	issuer, jwks, err := e.Cluster.IssuerKeys(ctx)
+	if err != nil {
+		return "", err
+	}
+	pems, err := JWKSToPEM(jwks)
+	if err != nil {
+		return "", err
+	}
+	if err := a.Write(ctx, "auth/"+AuthPath+"/config", map[string]any{"jwt_validation_pubkeys": pems, "bound_issuer": issuer}); err != nil {
+		return "", err
+	}
+	return kind, nil
+}
+
+// F-014 T-18e (design §3.6 "Root tokens for later runs", D-OQ9): a later
+// fairctl run reaches the bundled OpenBao's authenticated
+// sys/generate-root-token endpoints (OpenBao 2.6's replacement for the
+// deprecated, unauthenticated sys/generate-root, which stays off) through
+// the ServiceAccount below: fairctl, with the administrator's cluster
+// access, requests a ten-minute token for it (audience
+// GenerateRootAudience), logs in at auth/kubernetes with role
+// GenerateRootRole and receives a five-minute OpenBao token whose only
+// policy is GenerateRootPolicy. That token cannot read or write anything
+// but a root-token generation, which still needs the threshold of the
+// custodians' shares; nothing is stored, and both tokens are revoked or
+// expire when the run ends.
+const (
+	GenerateRootRole     = "fair-generate-root"
+	GenerateRootSA       = "fairctl-generate-root"
+	GenerateRootAudience = "openbao-generate-root"
+	generateRootTTL      = "5m"
+	generateRootJWTTTL   = 10 * time.Minute // TokenRequest's minimum
+)
+
+// GenerateRootPolicy is the generate-root role's only policy: the
+// authenticated root-token generation and revoking its own token.
+const GenerateRootPolicy = `# fairctl's root-token generation (F-014 T-18e): nothing else.
+path "sys/generate-root-token/attempt" {
+  capabilities = ["create", "read", "update", "delete"]
+}
+path "sys/generate-root-token/update" {
+  capabilities = ["create", "update"]
+}
+path "auth/token/revoke-self" {
+  capabilities = ["update"]
+}
+`
+
+// generateRootAccess sets up the bundled OpenBao for later runs' root
+// tokens (idempotent; run with the root token of every run): the policy,
+// the JWT role bound to the ServiceAccount openbao/fairctl-generate-root
+// and the audience, and the ServiceAccount (no secrets, no pod mounts it).
+func (e *Env) generateRootAccess(ctx context.Context) error {
+	a := e.OpenBao
+	kind, err := e.authMethod(ctx, a)
+	if err != nil {
+		return err
+	}
+	if kind != "jwt" {
+		return fmt.Errorf("provision: the bundled OpenBao's auth/%s is a %q method, not fairctl's jwt", AuthPath, kind)
+	}
+	if err := a.Write(ctx, "sys/policies/acl/"+GenerateRootRole, map[string]any{"policy": GenerateRootPolicy}); err != nil {
+		return err
+	}
+	if err := a.Write(ctx, "auth/"+AuthPath+"/role/"+GenerateRootRole, map[string]any{
+		"role_type": "jwt", "user_claim": "sub", "bound_audiences": []string{GenerateRootAudience},
+		"bound_subject":  "system:serviceaccount:" + credentials.NSOpenBao + ":" + GenerateRootSA,
+		"token_policies": []string{GenerateRootRole}, "token_ttl": generateRootTTL, "token_max_ttl": generateRootTTL,
+		"token_no_default_policy": true, "token_type": "service",
+	}); err != nil {
+		return err
+	}
+	sa := map[string]any{"apiVersion": "v1", "kind": "ServiceAccount",
+		"metadata": map[string]any{"name": GenerateRootSA, "namespace": credentials.NSOpenBao,
+			"labels": map[string]any{"app.kubernetes.io/managed-by": FieldManager, "app.kubernetes.io/part-of": "fair-platform"}},
+		"automountServiceAccountToken": false}
+	return e.Cluster.Apply(ctx, []map[string]any{sa})
 }
 
 // issuerOf reads the issuer of an OpenID discovery document.

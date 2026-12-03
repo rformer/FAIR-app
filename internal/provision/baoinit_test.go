@@ -5,11 +5,16 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -32,6 +37,9 @@ type fakeBaoCluster struct {
 	progress  map[string][]string
 	generated []string // root tokens generated from shares
 	kms       bool
+	admin     *fakeBao // the configuration the generate-root login reads
+	logins    []string // generate-root logins' tokens
+	revoked   []string // tokens revoked through RevokeSelf
 }
 
 func (f *fakeBaoCluster) server(addr string) BaoServer {
@@ -102,9 +110,40 @@ func (s *fakeBaoServer) Unseal(_ context.Context, share string) (BaoSealStatus, 
 	return BaoSealStatus{Initialized: true, Sealed: !s.f.unsealed[n], Progress: len(s.f.progress[n]) % t}, nil
 }
 
-func (s *fakeBaoServer) GenerateRoot(_ context.Context, shares []string) (string, error) {
+// Login accepts the generate-root role's login: the role as fairctl
+// configured it (in admin's writes), a ServiceAccount token for its
+// subject and audience.
+func (s *fakeBaoServer) Login(_ context.Context, role, jwt string) (string, error) {
 	s.f.mu.Lock()
 	defer s.f.mu.Unlock()
+	s.f.admin.mu.Lock()
+	r := s.f.admin.writes["auth/kubernetes/role/"+role]
+	s.f.admin.mu.Unlock()
+	if r == nil {
+		return "", errors.New("role not found")
+	}
+	sub := strings.TrimPrefix(fmt.Sprint(r["bound_subject"]), "system:serviceaccount:")
+	if !strings.HasPrefix(jwt, "jwt|"+strings.Replace(sub, ":", "/", 1)+"|"+fmt.Sprint(r["bound_audiences"].([]string)[0])+"|") {
+		return "", errors.New("invalid jwt")
+	}
+	tok := fmt.Sprintf("s.login%d", len(s.f.logins))
+	s.f.logins = append(s.f.logins, tok)
+	return tok, nil
+}
+
+func (s *fakeBaoServer) RevokeSelf(_ context.Context, token string) error {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	s.f.revoked = append(s.f.revoked, token)
+	return nil
+}
+
+func (s *fakeBaoServer) GenerateRoot(_ context.Context, token string, shares []string) (string, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	if !slices.Contains(s.f.logins, token) || slices.Contains(s.f.revoked, token) {
+		return "", errors.New("permission denied")
+	}
 	t := s.f.init.SecretThreshold
 	if s.f.init.RecoveryShares > 0 {
 		t = s.f.init.RecoveryThreshold
@@ -160,6 +199,9 @@ func newBaoEnv(t *testing.T, d *installer.Decisions, f *fakeBaoCluster) (*Env, *
 	t.Helper()
 	e, c, _, _, _, _, _ := newEnv(t, d)
 	bao := &fakeBao{}
+	if f.admin == nil {
+		f.admin = bao // the first run's configuration
+	}
 	var out bytes.Buffer
 	e.Cluster = podCluster{c}
 	e.KV, e.OpenBao = nil, nil
@@ -225,6 +267,29 @@ func TestBundledOpenBaoShamir(t *testing.T) {
 	if c.objs["StatefulSet/openbao/openbao"] == nil {
 		t.Error("the bundled OpenBao was not applied")
 	}
+	// Later runs' root-token generation (F-014 T-18e): the policy allows
+	// sys/generate-root-token and revoking its own token, nothing else; the
+	// role takes only the ServiceAccount's tokens for its own audience and
+	// issues five-minute tokens without the default policy.
+	if p := fmt.Sprint(bao.writes["sys/policies/acl/"+GenerateRootRole]["policy"]); p != GenerateRootPolicy {
+		t.Errorf("generate-root policy %q", p)
+	}
+	if paths := regexp.MustCompile(`path "([^"]+)"`).FindAllStringSubmatch(GenerateRootPolicy, -1); len(paths) != 3 ||
+		paths[0][1] != "sys/generate-root-token/attempt" || paths[1][1] != "sys/generate-root-token/update" || paths[2][1] != "auth/token/revoke-self" {
+		t.Errorf("generate-root policy paths %v", paths)
+	}
+	role := bao.writes["auth/kubernetes/role/"+GenerateRootRole]
+	if role["bound_subject"] != "system:serviceaccount:openbao:"+GenerateRootSA || !slices.Equal(role["bound_audiences"].([]string), []string{GenerateRootAudience}) ||
+		!slices.Equal(role["token_policies"].([]string), []string{GenerateRootRole}) || role["token_ttl"] != "5m" || role["token_max_ttl"] != "5m" ||
+		role["token_no_default_policy"] != true {
+		t.Errorf("generate-root role %v", role)
+	}
+	if sa := c.objs["ServiceAccount/openbao/"+GenerateRootSA]; sa == nil || sa["automountServiceAccountToken"] != false {
+		t.Errorf("generate-root ServiceAccount %v", sa)
+	}
+	if len(c.saTokens) != 0 || len(f.logins) != 0 {
+		t.Error("a fresh install generated a root token")
+	}
 	if err := e.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -251,14 +316,22 @@ func TestBundledOpenBaoShamir(t *testing.T) {
 	}
 
 	// A later run (a resumed install): no token in memory; one is
-	// generated from the custodian files, used, and revoked.
-	e2, _, bao2, _ := newBaoEnv(t, d, f)
+	// generated from the custodian files through sys/generate-root-token
+	// (logged in as the ServiceAccount, the login revoked at once), used,
+	// and revoked.
+	e2, _, bao2, out2 := newBaoEnv(t, d, f)
 	e2.Cluster = podCluster{c}
 	if err := e2.BundledOpenBaoReady(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.generated) != 1 || e2.baoToken != f.generated[0] {
 		t.Fatalf("generated %v", f.generated)
+	}
+	if len(c.saTokens) != 1 || !strings.Contains(c.saTokens[0], "|"+GenerateRootAudience+"|") || len(f.logins) != 1 || !slices.Equal(f.revoked, f.logins) {
+		t.Fatalf("ServiceAccount tokens %d, logins %v, revoked %v", len(c.saTokens), f.logins, f.revoked)
+	}
+	if bao2.writes["auth/kubernetes/role/"+GenerateRootRole] == nil {
+		t.Error("a later run did not keep the generate-root role")
 	}
 	if err := e2.Close(ctx); err != nil {
 		t.Fatal(err)
@@ -268,6 +341,115 @@ func TestBundledOpenBaoShamir(t *testing.T) {
 	}
 	if f.init.SecretShares != 3 || len(f.shares) != 3 {
 		t.Error("initialized twice")
+	}
+	for _, s := range slices.Concat(f.shares, f.generated, f.logins, c.saTokens) {
+		if strings.Contains(out.String(), s) || strings.Contains(out2.String(), s) {
+			t.Fatal("a share or a token in the output")
+		}
+	}
+
+	// Without the generate-root role (an install interrupted between
+	// OpenBao's initialization and its configuration), a later run fails
+	// naming the role and the guide.
+	delete(f.admin.writes, "auth/kubernetes/role/"+GenerateRootRole)
+	e3, _, _, _ := newBaoEnv(t, d, f)
+	e3.Cluster = podCluster{c}
+	if err := e3.BundledOpenBaoReady(ctx); err == nil || !strings.Contains(err.Error(), GenerateRootRole) || !strings.Contains(err.Error(), "docs/install/keys.md") {
+		t.Fatalf("no role: %v", err)
+	}
+}
+
+// TestBaoHTTPGenerateRootToken (F-014 T-18e): the bootstrap client logs in
+// with the ServiceAccount token, generates the root token through the
+// authenticated sys/generate-root-token endpoints with that login's token,
+// never calls the unauthenticated sys/generate-root, and revokes the login.
+func TestBaoHTTPGenerateRootToken(t *testing.T) {
+	ctx := context.Background()
+	const (
+		login = "s.login-token"
+		otp   = "abcdefghijklmnopqrstuvwxyz0123"
+		root  = "s.0123456789abcdefghijklmnopqr"
+		jwt   = "eyJ.service-account.token"
+	)
+	enc := make([]byte, len(otp))
+	for i := range enc {
+		enc[i] = root[i] ^ otp[i]
+	}
+	var mu sync.Mutex
+	var calls []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		tok := r.Header.Get("X-Vault-Token")
+		switch r.URL.Path {
+		case "/v1/auth/kubernetes/login":
+			if tok != "" || body["role"] != GenerateRootRole || body["jwt"] != jwt {
+				http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"auth":{"client_token":%q}}`, login)
+			return
+		}
+		if tok != login {
+			http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
+			return
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "DELETE /v1/sys/generate-root-token/attempt", "PUT /v1/auth/token/revoke-self":
+			w.WriteHeader(http.StatusNoContent)
+		case "PUT /v1/sys/generate-root-token/attempt":
+			_, _ = fmt.Fprintf(w, `{"data":{"started":true,"nonce":"n-1","otp":%q,"required":2}}`, otp)
+		case "PUT /v1/sys/generate-root-token/update":
+			if body["nonce"] != "n-1" {
+				http.Error(w, `{"errors":["bad nonce"]}`, http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			n := 0
+			for _, c := range calls {
+				if strings.HasSuffix(c, "/update") {
+					n++
+				}
+			}
+			mu.Unlock()
+			if n < 2 {
+				_, _ = fmt.Fprint(w, `{"data":{"complete":false,"progress":1}}`)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"data":{"complete":true,"encoded_token":%q}}`, base64.RawStdEncoding.EncodeToString(enc))
+		default:
+			http.Error(w, `{"errors":["unsupported path"]}`, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	b, err := NewBaoHTTP(srv.URL, ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := b.Login(ctx, GenerateRootRole, jwt)
+	if err != nil || tok != login {
+		t.Fatalf("login %q %v", tok, err)
+	}
+	got, err := b.GenerateRoot(ctx, tok, []string{"c2hhcmUx", "c2hhcmUy"})
+	if err != nil || got != root {
+		t.Fatalf("root %q %v", got, err)
+	}
+	if err := b.RevokeSelf(ctx, tok); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"PUT /v1/auth/kubernetes/login", "DELETE /v1/sys/generate-root-token/attempt", "PUT /v1/sys/generate-root-token/attempt",
+		"PUT /v1/sys/generate-root-token/update", "PUT /v1/sys/generate-root-token/update", "PUT /v1/auth/token/revoke-self"}
+	if !slices.Equal(calls, want) {
+		t.Errorf("calls %v", calls)
+	}
+	for _, c := range calls {
+		if strings.Contains(c, "/sys/generate-root/") {
+			t.Errorf("an unauthenticated endpoint: %s", c)
+		}
 	}
 }
 
