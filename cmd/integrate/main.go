@@ -178,6 +178,11 @@ func run() error {
 	// One replica leads (design §3.3): every 30 seconds it claims due
 	// connector integrations, fetches them and submits each batch through
 	// the gateway as the integration's service account (T-17).
+	// F-014 T-22 (AC-26; design §3.9, D-OQ5): in the licence's limited state
+	// connector runs wait (the runner claims none) and the gate refuses a
+	// manual run (409 license_limited). The state is kept for
+	// install.LicenseTTL; one that cannot be read refuses nothing.
+	licenses := install.NewLicenseCache(install.LicenseStateReader(pool), install.LicenseTTL)
 	var runner *integration.Runner
 	if gw := os.Getenv("FAIR_INTEGRATE_GATEWAY_URL"); gw != "" && keyring != nil {
 		u, err := integration.GatewayURL(gw)
@@ -190,7 +195,8 @@ func run() error {
 		}
 		client := &http.Client{Timeout: 2 * time.Minute, Transport: &http.Transport{Proxy: nil, TLSClientConfig: gwTLS, TLSHandshakeTimeout: 10 * time.Second},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		runner = &integration.Runner{DB: pool, Keys: keyring, Fetch: fetcher, Submit: integration.GatewaySubmitter{URL: u, Client: client}}
+		runner = &integration.Runner{DB: pool, Keys: keyring, Fetch: fetcher, Submit: integration.GatewaySubmitter{URL: u, Client: client},
+			Limited: integration.LimitedBy(licenses.State)}
 	} else {
 		logger.Warn("connectors do not run: they need FAIR_INTEGRATE_GATEWAY_URL and the connector-credentials keys")
 	}
@@ -221,6 +227,7 @@ func run() error {
 		Logger:      logger,
 	})
 	srv.UseInstallState(install.StateReader(pool), server.InstallStateTTL)                               // F-014 T-05 (D-OQ13)
+	srv.UseLicenseGate(licenses.State)                                                                   // F-014 T-22
 	srv.AddReadinessCheck(server.KeyFiles(os.Getenv, "FAIR_JWT_KEYS_DIR", "FAIR_INTEGRATE_SECRETS_DIR")) // F-012 T-09 (AC-22)
 	srv.AddReadinessCheck(server.ReadinessCheck{Name: "database", Check: func(ctx context.Context) error {
 		return schemaReady(ctx, pool)

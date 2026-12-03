@@ -14,6 +14,10 @@ info:
     by external ID, staged, and recorded as a run with its counts. Nothing an analysis depends on changes
     here: valid records become proposed changes (F-011 R-03). Without integration.push, integration.manage
     or integration.view anywhere the routes do not exist for the caller (404, F-001 AC-25).
+
+    The licence (F-014 design §3.9, OQ9): while the installation's licence is in its limited state (ended, and its
+    30 days' grace over), the operations marked `x-license-gated: true` are refused with 409 `license_limited`
+    and change nothing; every other operation continues unchanged, and nothing is hidden.
 servers:
   - url: /
 security:
@@ -158,6 +162,7 @@ paths:
         one at a time (409 run_in_progress). With dry_run=true nothing is recorded and the first 200 records' matches are
         answered. trigger=schedule or manual is the integration's own service account's (its connector).
       x-permission: integration.push or integration.manage at the integration's BU
+      x-license-gated: true
       x-audit-events: [integration.run, integration.proposal_accepted, library.version_saved, control.version_saved, register.risk_changed]
       x-reason-exempt: a batch is identified by its integration, its run and its records, all recorded
       parameters:
@@ -380,6 +385,7 @@ paths:
         the description. New external IDs create unquantified risks; those the source label already linked become
         proposals. The import runs only with the fingerprint its dry run returned.
       x-permission: register.edit at the BU
+      x-license-gated: true
       x-audit-events: [register.imported, integration.created, integration.run, integration.proposal_accepted, register.risk_created]
       x-reason-exempt: an import records its source label, run and provenance
       parameters:

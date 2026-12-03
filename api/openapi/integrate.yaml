@@ -19,6 +19,10 @@ info:
     refusal is recorded (`integration.destination_refused`, AC-04).
 
     Batches, runs' records, proposals and loss events are the risk service's (`import.yaml`).
+
+    The licence (F-014 design §3.9, OQ9): while the installation's licence is in its limited state (ended, and its
+    30 days' grace over), the operations marked `x-license-gated: true` are refused with 409 `license_limited`
+    and change nothing; every other operation continues unchanged, and nothing is hidden.
 servers:
   - url: /
 security:
@@ -327,6 +331,7 @@ paths:
       tags: [runs]
       summary: Queue a connector run now; the runner sends it as a manual run, as the integration's service account (AC-08)
       x-permission: integration.manage at its business unit
+      x-license-gated: true
       x-audit-events: [integration.changed]
       x-reason-exempt: the request is recorded (changes run_requested) and the run it causes is recorded with its counts
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }, { $ref: "#/components/parameters/ID" }]

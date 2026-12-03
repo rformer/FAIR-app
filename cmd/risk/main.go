@@ -498,6 +498,10 @@ func run() error {
 	// applies without a restart (T-22's gate reads it). Reported, never
 	// gating readiness.
 	licenses := install.NewLicenseCache(install.LicenseStateReader(pool), install.LicenseTTL)
+	// F-014 T-22 (AC-24, AC-26; design §3.9, D-OQ5): in the limited state the
+	// gate refuses exactly license.GatedOperations (409 license_limited);
+	// everything else continues. A state that cannot be read refuses nothing.
+	srv.UseLicenseGate(licenses.State)
 	srv.AddReadinessCheck(server.ReadinessCheck{Name: "license", Degraded: true, Check: func(ctx context.Context) error {
 		_, err := licenses.State(ctx)
 		return err

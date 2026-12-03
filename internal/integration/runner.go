@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rformer/fair-app/internal/egress"
+	"github.com/rformer/fair-app/internal/license"
 )
 
 // F-011 T-17 (F-011-AC-08; design §3.3): the connector runner. The integrate
@@ -113,6 +114,20 @@ type Runner struct {
 	Fetch  Fetcher
 	Submit Submitter
 	Batch  int // integrations claimed a step (default 4)
+	// Limited reports whether the licence is in its limited state (F-014
+	// T-22, OQ9): connector runs then wait, unclaimed, and are not failures.
+	// Nil: never limited.
+	Limited func(context.Context) bool
+}
+
+// LimitedBy is Runner.Limited over a licence state reader
+// (install.LicenseCache.State): limited only when the state read, or the
+// last one read when reading fails, is limited (license.Gate).
+func LimitedBy(state func(context.Context) (license.State, error)) func(context.Context) bool {
+	return func(ctx context.Context) bool {
+		s, _ := state(ctx)
+		return s == license.StateLimited
+	}
 }
 
 // Claim is a claimed connector integration.
@@ -139,6 +154,9 @@ type Outcome struct {
 
 // Step claims due integrations and runs each; it answers their outcomes.
 func (r Runner) Step(ctx context.Context) ([]Outcome, error) {
+	if r.Limited != nil && r.Limited(ctx) {
+		return nil, nil
+	}
 	n := r.Batch
 	if n <= 0 {
 		n = 4

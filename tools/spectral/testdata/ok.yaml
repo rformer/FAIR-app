@@ -59,6 +59,22 @@ paths:
       responses:
         "200": { description: Tuned }
         "404": { description: "No such widget, or out of reach" }
+  /widgets:
+    post:
+      operationId: createWidget
+      tags: [widgets]
+      summary: Create a widget (refused in the licence's limited state)
+      x-permission: widget.manage
+      x-license-gated: true
+      x-audit-events: [widget.created]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { size: { type: string }, reason: { type: string } } }
+      responses:
+        "201": { description: Created }
+        "409": { description: "license_limited" }
   /auth/lookup:
     post:
       operationId: lookUp

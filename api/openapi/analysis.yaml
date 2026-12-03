@@ -13,6 +13,10 @@ info:
     progress are read while it runs. Results are BU-owned, read under row-level security.
     Without analysis.view or analysis.run anywhere the routes do not exist for the caller
     (404, F-001 AC-25). Every input is sampled independently (stated on each result, AC-10).
+
+    The licence (F-014 design §3.9, OQ9): while the installation's licence is in its limited state (ended, and its
+    30 days' grace over), the operations marked `x-license-gated: true` are refused with 409 `license_limited`
+    and change nothing; every other operation continues unchanged, and nothing is hidden.
 servers:
   - url: /
 security:
@@ -252,6 +256,7 @@ paths:
         simulation.iterations_max; the seed is random unless given. At most
         simulation.max_active_runs of the requester's runs are queued or running at once.
       x-permission: analysis.run at the scenario's BU
+      x-license-gated: true
       x-audit-events: [analysis.run_requested]
       x-reason-exempt: a run is identified by its scenario version and inputs, recorded with it
       parameters:
@@ -387,6 +392,7 @@ paths:
         succeeds, its reproduction is match or mismatch on the same engine version and architecture,
         other_version or other_architecture otherwise (analysis.run_reproduced).
       x-permission: analysis.run at the run's BU
+      x-license-gated: true
       x-audit-events: [analysis.run_requested]
       x-reason-exempt: a reproduction is identified by the run it reproduces
       parameters:

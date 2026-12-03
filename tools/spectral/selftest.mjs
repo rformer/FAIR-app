@@ -26,6 +26,9 @@ const cases = [
   ['unauthenticated with the session security', 'fair-unauthenticated-security', ['      security: []\n      x-unauthenticated: true', '      x-unauthenticated: true']],
   ['mutation without audit events', 'fair-audit-events', ['      x-permission: widget.manage\n      x-audit-events: [widget.changed]\n      parameters', '      x-permission: widget.manage\n      parameters']],
   ['no summary', 'fair-summary', ['      summary: A widget\n', '']],
+  ['license-gated without 409', 'fair-license-gated', ['        "409": { description: "license_limited" }\n', '']],
+  ['license-gated not true', 'fair-license-gated', ['      x-license-gated: true\n', '      x-license-gated: "yes"\n']],
+  ['license-gated read', 'fair-license-gated', ['      x-permission: widget.view\n', '      x-permission: widget.view\n      x-license-gated: true\n']],
   ['no operationId', 'operation-operationId', ['      operationId: getWidget\n', '']],
 ];
 

@@ -40,12 +40,13 @@ type Options struct {
 
 // Server wraps http.Server with platform defaults.
 type Server struct {
-	opts   Options
-	mux    *http.ServeMux
-	srv    *http.Server
-	mu     sync.RWMutex
-	checks []ReadinessCheck
-	gate   installGate // F-014 T-05: the installation's state
+	opts    Options
+	mux     *http.ServeMux
+	srv     *http.Server
+	mu      sync.RWMutex
+	checks  []ReadinessCheck
+	gate    installGate // F-014 T-05: the installation's state
+	license licenseGate // F-014 T-22: the licence's limited state
 }
 
 // New builds a Server. Register handlers on Mux() before calling Run.
@@ -59,7 +60,7 @@ func New(opts Options) *Server {
 
 	s.srv = &http.Server{
 		Addr:              opts.Addr,
-		Handler:           SecurityHeaders(telemetry.HTTP(s.gate.wrap(s.mux))), // F-012 T-09: spans and durations by route pattern; F-014 T-05: the installation's state
+		Handler:           SecurityHeaders(telemetry.HTTP(s.gate.wrap(s.license.wrap(s.mux)))), // F-012 T-09: spans and durations by route pattern; F-014 T-05: the installation's state; T-22: the licence
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,

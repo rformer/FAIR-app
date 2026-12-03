@@ -73,6 +73,19 @@ const checks = {
     if (!MUTATING.has(method)) return;
     if (!Array.isArray(op['x-audit-events'])) out.push({ message: 'mutations declare x-audit-events (T-37)', path: at });
   },
+  // F-014 T-22 (design §3.9): x-license-gated marks an operation the
+  // licence's limited state refuses (409 license_limited). Only creations
+  // are gated, so only POST, and the refusal is documented.
+  licenseGated(item, op, method, at, out) {
+    const v = op['x-license-gated'];
+    if (v === undefined) return;
+    if (v !== true) {
+      out.push({ message: 'x-license-gated is true or absent', path: [...at, 'x-license-gated'] });
+      return;
+    }
+    if (method !== 'post') out.push({ message: 'only creations (POST) are license-gated', path: at });
+    if (!op.responses || !op.responses['409']) out.push({ message: 'license-gated operations document 409 (license_limited)', path: [...at, 'responses'] });
+  },
   // A summary for every operation: the published reference lists them.
   summary(item, op, method, at, out) {
     if (typeof op.summary !== 'string' || op.summary.trim() === '') out.push({ message: 'operations have a summary', path: at });

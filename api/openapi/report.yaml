@@ -15,6 +15,10 @@ info:
     file's SHA-256 digest. Where export.reason_required is in force for any business unit of the
     report's scope, a reason is required. Without report.view or report.export anywhere the routes do
     not exist for the caller (404, F-001 AC-25); another user's report is 404 like a missing one.
+
+    The licence (F-014 design §3.9, OQ9): while the installation's licence is in its limited state (ended, and its
+    30 days' grace over), the operations marked `x-license-gated: true` are refused with 409 `license_limited`
+    and change nothing; every other operation continues unchanged, and nothing is hidden.
 servers:
   - url: /
 security:
@@ -425,6 +429,7 @@ paths:
         report.ready notice linking to it; an owner who is inactive or no longer holds report.export there has the schedule
         suspended and is told.
       x-permission: report.export at the BU
+      x-license-gated: true
       x-audit-events: [report.schedule_created]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:

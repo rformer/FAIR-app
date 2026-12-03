@@ -32,6 +32,10 @@ info:
 
     Every change is recorded in the audit trail in its own transaction, with the BU and the
     change note (AC-21); a change that cannot be recorded is not made (503).
+
+    The licence (F-014 design §3.9, OQ9): while the installation's licence is in its limited state (ended, and its
+    30 days' grace over), the operations marked `x-license-gated: true` are refused with 409 `license_limited`
+    and change nothing; every other operation continues unchanged, and nothing is hidden.
 servers:
   - url: /
 security:
@@ -253,6 +257,7 @@ paths:
       tags: [scenarios]
       summary: Create a scenario with its first version
       x-permission: scenario.edit
+      x-license-gated: true
       x-audit-events: [scenario.created]
       x-reason-field: change_note
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
@@ -612,6 +617,7 @@ paths:
       tags: [library]
       summary: Create a library entry with its first version
       x-permission: library.edit
+      x-license-gated: true
       x-audit-events: [library.created]
       x-reason-field: change_note
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
@@ -676,6 +682,7 @@ paths:
       tags: [library]
       summary: Copy a starter entry into a BU as an ordinary library entry (AC-11)
       x-permission: library.edit
+      x-license-gated: true
       x-audit-events: [library.starter_copied]
       x-reason-field: change_note
       parameters:
@@ -883,6 +890,7 @@ paths:
       tags: [controls]
       summary: Create a control with its first version
       x-permission: control.edit
+      x-license-gated: true
       x-audit-events: [control.created]
       x-reason-field: change_note
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
@@ -1144,6 +1152,7 @@ paths:
         (422); dry_run=true runs the import and rolls it back. Recorded as risk.imported and each
         created item's event.
       x-permission: scenario.edit, library.edit and control.edit at the BU, for the kinds included
+      x-license-gated: true
       x-audit-events: [risk.imported, scenario.created, library.created, control.created]
       x-reason-exempt: An import records its source file's digest; every item keeps its own change notes
       parameters:

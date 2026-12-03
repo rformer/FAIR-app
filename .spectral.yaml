@@ -43,6 +43,11 @@ rules:
     severity: error
     given: "$.paths[*]"
     then: { function: fairConventions, functionOptions: { check: audit } }
+  fair-license-gated:
+    description: Licence-gated operations are POSTs that document 409 license_limited (F-014 design §3.9).
+    severity: error
+    given: "$.paths[*]"
+    then: { function: fairConventions, functionOptions: { check: licenseGated } }
   fair-summary:
     description: Every operation has a summary.
     severity: error

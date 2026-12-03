@@ -13,6 +13,10 @@ info:
     with who made it, when and why. Risks are BU-owned, read under row-level security. Without
     register.view or register.edit anywhere the routes do not exist for the caller (404,
     F-001 AC-25).
+
+    The licence (F-014 design §3.9, OQ9): while the installation's licence is in its limited state (ended, and its
+    30 days' grace over), the operations marked `x-license-gated: true` are refused with 409 `license_limited`
+    and change nothing; every other operation continues unchanged, and nothing is hidden.
 servers:
   - url: /
 security:
@@ -241,6 +245,7 @@ paths:
       tags: [risks]
       summary: Create a risk with its first version (AC-01, AC-02)
       x-permission: register.edit at the BU
+      x-license-gated: true
       x-audit-events: [register.risk_created, register.scenario_linked, register.pin_set, analysis.aggregate_created]
       x-reason-field: change_note
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
