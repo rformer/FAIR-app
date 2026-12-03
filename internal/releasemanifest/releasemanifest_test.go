@@ -148,11 +148,13 @@ func TestOptionalRBACEntry(t *testing.T) {
 		}
 	}
 	es, err := RBACFromFile("../../deploy/k8s/hooks/preflight.yaml", OptionalHook)
-	if err != nil || len(es) != 2 {
+	// The preflight's ClusterRole and binding, and its Role and binding for
+	// fair-install-decisions (F-014 T-18d).
+	if err != nil || len(es) != 4 {
 		t.Fatalf("%v %v", es, err)
 	}
 	for _, e := range es {
-		if e.Optional != OptionalHook || e.Name != "fair-preflight" {
+		if e.Optional != OptionalHook || e.Name != "fair-preflight" && e.Name != "fair-preflight-decisions" {
 			t.Errorf("%+v", e)
 		}
 	}

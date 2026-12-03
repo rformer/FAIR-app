@@ -23,18 +23,20 @@ func TestReleaseRBAC(t *testing.T) {
 		got[e.Key()] = e
 	}
 	want := map[string]string{
-		"ClusterRole//fair-preflight":                 releasemanifest.OptionalHook,
-		"ClusterRoleBinding//fair-preflight":          releasemanifest.OptionalHook,
-		"ClusterRole//fair-posture-scanner":           "scanner.enabled",
-		"ClusterRoleBinding//fair-posture-scanner":    "scanner.enabled",
-		"Role/fair-platform/posture-scanner":          "scanner.enabled",
-		"RoleBinding/fair-platform/posture-scanner":   "scanner.enabled",
-		"Role/fair-fips-probe/posture-scanner":        "scanner.enabled",
-		"RoleBinding/fair-fips-probe/posture-scanner": "scanner.enabled",
-		"Role/fair-data/cnpg-manager":                 "postgres.bundled",
-		"RoleBinding/fair-data/cnpg-manager":          "postgres.bundled",
-		"ClusterRole//fair-cnpg-manager-read":         "postgres.bundled",
-		"ClusterRoleBinding//fair-cnpg-manager-read":  "postgres.bundled",
+		"ClusterRole//fair-preflight":                        releasemanifest.OptionalHook,
+		"ClusterRoleBinding//fair-preflight":                 releasemanifest.OptionalHook,
+		"Role/fair-platform/fair-preflight-decisions":        releasemanifest.OptionalHook,
+		"RoleBinding/fair-platform/fair-preflight-decisions": releasemanifest.OptionalHook,
+		"ClusterRole//fair-posture-scanner":                  "scanner.enabled",
+		"ClusterRoleBinding//fair-posture-scanner":           "scanner.enabled",
+		"Role/fair-platform/posture-scanner":                 "scanner.enabled",
+		"RoleBinding/fair-platform/posture-scanner":          "scanner.enabled",
+		"Role/fair-fips-probe/posture-scanner":               "scanner.enabled",
+		"RoleBinding/fair-fips-probe/posture-scanner":        "scanner.enabled",
+		"Role/fair-data/cnpg-manager":                        "postgres.bundled",
+		"RoleBinding/fair-data/cnpg-manager":                 "postgres.bundled",
+		"ClusterRole//fair-cnpg-manager-read":                "postgres.bundled",
+		"ClusterRoleBinding//fair-cnpg-manager-read":         "postgres.bundled",
 	}
 	if len(got) != len(want) {
 		t.Errorf("%d entries, want %d: %v", len(got), len(want), es)

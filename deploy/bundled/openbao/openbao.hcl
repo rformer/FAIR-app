@@ -19,6 +19,12 @@ listener "tcp" {
   tls_cert_file   = "/openbao/tls/tls.crt"
   tls_key_file    = "/openbao/tls/tls.key"
   tls_min_version = "tls12"
+  # A later fairctl run (resume, upgrade) has no root token: it generates
+  # one from the custodians' unseal or recovery shares through
+  # sys/generate-root (D-OQ9, F-014 T-18c) and revokes it when it ends.
+  # OpenBao 2.6 disables these unauthenticated endpoints by default (a
+  # listener parameter); they still need the threshold of shares.
+  disable_unauthed_generate_root_endpoints = false
   telemetry {
     unauthenticated_metrics_access = false
   }

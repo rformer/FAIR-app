@@ -209,7 +209,8 @@ type Options struct {
 	// are reported not_applicable (fairctl always gives them).
 	Dependencies *Dependencies
 	// InCluster marks the chart's in-cluster hook (F-014 T-19; reported):
-	// no install decisions, so no overrides.
+	// its overrides and attestations are only those fairctl recorded in
+	// fair-install-decisions (F-014 T-18d), none for a bare helm install.
 	InCluster bool
 	// Timeout bounds each check (default 2 minutes, the scanner's).
 	Timeout time.Duration
@@ -244,9 +245,6 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		timeout = 2 * time.Minute
 	}
 	rep := &Report{Format: Format, Release: o.Release, Purpose: o.Purpose, Mode: o.Mode, Profile: o.Profile, InCluster: o.InCluster, Started: stamp(now())}
-	if o.InCluster && len(o.Overrides) > 0 {
-		return nil, errors.New("preflight: the in-cluster preflight takes no overrides")
-	}
 
 	// The cluster first: unreachable is not a failed check.
 	if _, _, err := o.Live.List(ctx, kube.Namespaces, ""); err != nil && !errors.Is(err, kube.ErrForbidden) && !errors.Is(err, kube.ErrNotFound) {
@@ -263,7 +261,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		}
 	}
 	reader := objreader.Overlay(o.Live, set)
-	rc := newReleaseContext(ctx, o.Purpose, o.Live, o.Objects, o.Config.IngressEndpoints)
+	rc := newReleaseContext(ctx, o.Purpose, o.InCluster, o.Live, o.Objects, o.Config.IngressEndpoints)
 	in := Input{Reader: reader, Live: o.Live, Scope: o.Scope, Mode: o.Mode, Purpose: o.Purpose, Profile: o.Profile,
 		Release: applied, Cluster: o.Cluster, Now: now, Deps: o.Dependencies}
 	// The install-time network probe (D-OQ6): only when installing, and

@@ -211,7 +211,9 @@ func TestHookRBACCoversReads(t *testing.T) {
 	}
 }
 
-// The in-cluster run takes no overrides and says it ran in-cluster.
+// The in-cluster run says it ran in-cluster; without fairctl's install
+// decisions it has no overrides, with them it applies their overrides as the
+// CLI does (F-014 T-18d).
 func TestInClusterReport(t *testing.T) {
 	f := loadFixture(t, "kind", "fail")
 	api := newAPIServer(t, set(t, f.all, f.notServed), f.version)
@@ -232,8 +234,21 @@ func TestInClusterReport(t *testing.T) {
 	if !strings.Contains(string(b), `"in_cluster":true`) {
 		t.Errorf("the report does not say in_cluster: %s", b)
 	}
-	o.Overrides = []Override{{Check: "network_plugin", Subject: "cluster/network-plugin", Reason: "x"}}
-	if _, err := Run(context.Background(), o); err == nil {
-		t.Error("the in-cluster run took an override")
+	var subject string
+	for _, c := range rep.Checks {
+		if c.ID == "network_plugin" && len(c.Findings) > 0 {
+			subject = c.Findings[0].Subject
+		}
+	}
+	if subject == "" {
+		t.Fatal("kind's fail fixture has no network_plugin finding")
+	}
+	o.Overrides = []Override{{Check: "network_plugin", Subject: subject, Reason: "the install's recorded override"}}
+	rep, err = Run(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Overrides) != 1 || !rep.Overrides[0].Applied {
+		t.Errorf("the install decisions' override in-cluster: %+v", rep.Overrides)
 	}
 }

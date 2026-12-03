@@ -13,6 +13,8 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/rformer/fair-app/internal/fleet"
+	"github.com/rformer/fair-app/internal/installer"
+	"github.com/rformer/fair-app/internal/preflight"
 	"github.com/rformer/fair-app/internal/scanner"
 	"github.com/rformer/fair-app/internal/scanner/kube"
 )
@@ -65,6 +67,35 @@ func TestPreflightInCluster(t *testing.T) {
 		!strings.Contains(r.stdout, "ok: image_digests") || !strings.Contains(r.stdout, "ok: platform_rbac") || !strings.Contains(r.stdout, "ok: kubernetes_version") {
 		t.Fatalf("exit %d\n%s\nstderr: %s", r.code, r.stdout, r.stderr)
 	}
+
+	// F-014 T-18d: with fairctl's install decisions (fair-install-decisions,
+	// read by name) the hook applies their attestations and overrides: the
+	// attested Secrets encryption passes where the bare install refused.
+	dec := preflight.InstallDecisionsOf(&installer.Decisions{Mode: "self-hosted", Profile: "enterprise-baseline",
+		Attestations: installer.Attestations{SecretsEncryption: &installer.Attestation{Reason: "etcd encryption configured by the platform team"}}}, nil)
+	data, err := dec.Data()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm, _ := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": preflight.InstallDecisionsConfigMap,
+		"namespace": "fair-platform"}, "data": data})
+	cmPath := "/api/v1/namespaces/fair-platform/configmaps/" + preflight.InstallDecisionsConfigMap
+	c.mu.Lock()
+	c.objects[cmPath] = cm
+	c.mu.Unlock()
+	r = fairctl(t, env, "preflight", "-in-cluster")
+	if r.code != exitOK || !strings.Contains(r.stdout, "with fairctl's install decisions") || !strings.Contains(r.stdout, "result: passed") ||
+		!strings.Contains(r.stdout, "profile: enterprise-baseline") {
+		t.Fatalf("with install decisions: exit %d\n%s\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+	// Decisions for another mode are refused.
+	other := map[string]string{"FAIR_PREFLIGHT_PURPOSE": "install", "FAIR_DEPLOYMENT_MODE": "air-gapped"}
+	if r := fairctl(t, other, "preflight", "-in-cluster"); r.code != exitUsage || !strings.Contains(r.stderr, "is for mode self-hosted") {
+		t.Fatalf("another mode's decisions: exit %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	c.mu.Lock()
+	delete(c.objects, cmPath)
+	c.mu.Unlock()
 
 	// The bundled OpenBao as the key store (not assessed before install):
 	// the compliant cluster passes.

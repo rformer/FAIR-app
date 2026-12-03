@@ -664,6 +664,9 @@ var allowedDiffs = []*regexp.Regexp{
 	// address narrowed to the internal networks (its except list goes).
 	regexp.MustCompile(`^Cluster/[^|]+\|\.spec\.storage\.size$`),
 	regexp.MustCompile(`^NetworkPolicy/fair-platform/(notify|integrate)-egress\|\.spec\.egress\[[0-9]+\]\.to\[0\]\.ipBlock\.except \(structure\)$`),
+	// F-014 T-18d: iam's egress to a brought IdP, its rules from
+	// network.idpCIDRs and network.idpPorts (none by default).
+	regexp.MustCompile(`^NetworkPolicy/fair-platform/iam-egress-idp\|\.spec\.egress( \(structure\)|\[0\]\.(to\[[0-9]+\]\.ipBlock\.cidr|ports\[[0-9]+\]\.port))$`),
 }
 
 // otherValues are valid values unlike every example value, with base's
@@ -690,6 +693,8 @@ func otherValues(t *testing.T, leaves map[string]map[string]any, base map[string
 		"audit.storageQuota":     "2TiB",
 		"keyStore.kind":          KeyStoreSecrets,
 		"network.internalCIDRs":  []any{"192.168.20.0/24"},
+		"network.idpCIDRs":       []any{"198.51.100.0/24", "203.0.113.7/32"},
+		"network.idpPorts":       []any{"443", "8443"},
 	}
 	if getPath(base, "keycloak.bundled") == true {
 		fixed["keycloak.host"] = "login.customer.example"
@@ -776,6 +781,15 @@ func TestChartValuesSchema(t *testing.T) {
 			setPath(m, "mode", "air-gapped")
 			setPath(m, "network.internalCIDRs", []any{"10.0.0.0/8", "0.0.0.0/0"})
 		},
+		"open idp range":  func(m map[string]any) { setPath(m, "network.idpCIDRs", []any{"0.0.0.0/0"}) },
+		"idp range /4":    func(m map[string]any) { setPath(m, "network.idpCIDRs", []any{"16.0.0.0/4"}) },
+		"no idp ports":    func(m map[string]any) { setPath(m, "network.idpPorts", []any{}) },
+		"idp port zero":   func(m map[string]any) { setPath(m, "network.idpPorts", []any{"0"}) },
+		"idp port 65536":  func(m map[string]any) { setPath(m, "network.idpPorts", []any{"65536"}) },
+		"idp port number": func(m map[string]any) { setPath(m, "network.idpPorts", []any{443}) },
+		"idp range template": func(m map[string]any) {
+			setPath(m, "network.idpCIDRs", []any{"{{ .Release.Name }}"})
+		},
 		"network template": func(m map[string]any) {
 			setPath(m, "mode", "air-gapped")
 			setPath(m, "network.internalCIDRs", []any{"{{ .Release.Name }}"})
@@ -799,7 +813,8 @@ func TestChartValuesSchema(t *testing.T) {
 		airGappedTo:      regexp.MustCompile(`^\s*(- )?to: ` + regexp.QuoteMeta(airGappedTo) + `$`),
 		databaseSizeExpr: regexp.MustCompile(`^\s*size: ` + regexp.QuoteMeta(databaseSizeExpr) + `$`),
 	}
-	computedReads := map[string]string{airGappedTo: "network.internalCIDRs", databaseSizeExpr: "audit.storageQuota"}
+	computed[idpEgressRules] = regexp.MustCompile(`^\s*egress: ` + regexp.QuoteMeta(idpEgressRules) + `$`)
+	computedReads := map[string]string{airGappedTo: "network.internalCIDRs", databaseSizeExpr: "audit.storageQuota", idpEgressRules: "network.idpCIDRs"}
 	// F-014 T-19: the in-cluster preflight's two computed values, reading no
 	// value: Helm's event at the hook's FAIR_PREFLIGHT_PURPOSE, and the
 	// release's templates included into its ConfigMap (no hook among them).
@@ -872,6 +887,8 @@ func TestChartValuesSchema(t *testing.T) {
 	if preflightLines[PreflightObjectsKey] != 1 || preflightLines[HelmEventExpr] != 1 {
 		t.Errorf("the in-cluster preflight's computed values: %v, want each once", preflightLines)
 	}
+	// The IdP egress rules read both its values (F-014 T-18d).
+	read["network.idpPorts"] = read["network.idpPorts"] || read["network.idpCIDRs"]
 	for p, s := range leaves {
 		if !read[p] && s["type"] != "boolean" && p != "keyStore.kind" {
 			t.Errorf("value %s fills no placeholder", p)

@@ -27,7 +27,10 @@ package fleet
 //     DatabaseHeadroomGiB (F-014 T-18b; the preflight's capacity check);
 //   - in mode air-gapped, the egress of AirGappedEgress narrowed to the
 //     installation's internal networks (network.internalCIDRs, private
-//     ranges only; design §3.7, decided 2026-11-28).
+//     ranges only; design §3.7, decided 2026-11-28);
+//   - iam's egress to a brought identity provider (IDPEgressPolicy's rules,
+//     from network.idpCIDRs and network.idpPorts: IPv4 ranges /8 to /32 and
+//     ports; none by default; F-014 T-18d).
 //
 // values.schema.json is closed (additionalProperties: false everywhere) and
 // every value is a pattern-checked string, an enum, a bounded integer or a
@@ -148,6 +151,16 @@ var AirGappedEgress = []string{"notify-egress", "integrate-egress"}
 // network, never an empty list (which would allow every destination).
 const airGappedTo = `{{ if not .Values.network.internalCIDRs }}{{ fail "network.internalCIDRs: mode air-gapped needs the installation's internal networks" }}{{ end }}[{{ range $i, $c := .Values.network.internalCIDRs }}{{ if $i }}, {{ end }}{ipBlock: {cidr: {{ $c | toJson }}}}{{ end }}]`
 
+// IDPEgressPolicy is iam's NetworkPolicy to a brought identity provider
+// (F-014 T-18d): no rules in the reference manifest; the chart's rules are
+// network.idpCIDRs on network.idpPorts.
+const IDPEgressPolicy = "iam-egress-idp"
+
+// idpEgressRules are its rules: one rule to every IdP range on its ports
+// when ranges are given, else none (an egress policy without rules adds
+// nothing; ports are never empty: the schema's minItems).
+const idpEgressRules = `[{{ if .Values.network.idpCIDRs }}{to: [{{ range $i, $c := .Values.network.idpCIDRs }}{{ if $i }}, {{ end }}{ipBlock: {cidr: {{ $c | toJson }}}}{{ end }}], ports: [{{ range $i, $p := .Values.network.idpPorts }}{{ if $i }}, {{ end }}{port: {{ $p | atoi }}, protocol: TCP}{{ end }}]}{{ end }}]`
+
 const airGapped = `eq .Values.mode "air-gapped"`
 const notAirGapped = `ne .Values.mode "air-gapped"`
 
@@ -174,6 +187,8 @@ const (
 	kindOptHost  = "optional-host" // a host, or "" while its dependency is not bundled
 	kindNetworks = "private-cidrs" // private IPv4 ranges
 	kindCAFile   = "ca-file"       // a CA file under /secrets, or "" for the system roots
+	kindCIDRs    = "cidrs"         // IPv4 ranges /8 to /32
+	kindPorts    = "ports"         // TCP ports, as strings
 )
 
 const (
@@ -199,6 +214,8 @@ var valueSchemas = map[string]map[string]any{
 	kindReplicas: {"type": "integer", "minimum": 2, "maximum": 20},
 	kindCAFile:   {"type": "string", "maxLength": 128, "pattern": `^(/secrets/[a-z0-9-]+/ca\.crt)?$`},
 	kindNetworks: {"type": "array", "maxItems": 32, "uniqueItems": true, "items": map[string]any{"type": "string", "pattern": privateCIDRPattern}},
+	kindCIDRs:    {"type": "array", "maxItems": 16, "uniqueItems": true, "items": map[string]any{"type": "string", "pattern": `^(` + octet + `\.){3}` + octet + `/([89]|[12][0-9]|3[0-2])$`}},
+	kindPorts:    {"type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": map[string]any{"type": "string", "pattern": `^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$`}},
 }
 
 // privateCIDRPattern is an IPv4 range inside 10.0.0.0/8, 172.16.0.0/12 or
@@ -236,6 +253,8 @@ var staticValues = []chartValue{
 	{"fipsProbe.enabled", kindSwitch, "Run fips-probe on every node (node FIPS evidence by probe; off when nodes are attested by label).", true},
 	{"keycloak.host", kindOptHost, "The bundled Keycloak's public host name (its own origin, not the platform's); required with keycloak.bundled.", ""},
 	{"network.internalCIDRs", kindNetworks, "The installation's internal networks (private IPv4 ranges): in mode air-gapped the only destinations of notify's and integrate's egress beyond the cluster; required there.", []any{}},
+	{"network.idpCIDRs", kindCIDRs, "A brought identity provider's addresses (IPv4 ranges /8 to /32): iam's only egress to it (OIDC discovery, keys, tokens). None: iam reaches no IdP outside the cluster.", []any{}},
+	{"network.idpPorts", kindPorts, "The identity provider's TCP ports for network.idpCIDRs.", []any{"443"}},
 }
 
 // chartValues are the static values and a switch per bundled dependency.
@@ -967,6 +986,10 @@ func (t *templater) walk(n *yaml.Node, kind, name string, path []string) error {
 				if err := t.image(v, PostgresMajor); err != nil {
 					return err
 				}
+				continue
+			case kind == "NetworkPolicy" && name == IDPEgressPolicy && slices.Equal(p, []string{"spec", "egress"}):
+				*v = yaml.Node{Kind: yaml.ScalarNode}
+				setToken(v, t.token(idpEgressRules, "network.idpCIDRs", "network.idpPorts"))
 				continue
 			case kind == "Cluster" && slices.Equal(p, []string{"spec", "storage", "size"}):
 				setToken(v, t.token(databaseSizeExpr, "audit.storageQuota"))

@@ -98,6 +98,23 @@ spec:
     - ports: [{ port: 5432, protocol: TCP }]
     - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
 ---
+# F-014 T-18d: iam's egress to a brought identity provider (OIDC discovery,
+# keys and tokens; SAML needs none): the installation's IdP endpoints, from
+# the chart's network.idpCIDRs and network.idpPorts (IPv4 ranges /8 to /32,
+# never every address; the decisions' idp.egress_cidrs and egress_ports).
+# None here: an egress policy without rules adds nothing. The bundled
+# Keycloak's is deploy/bundled/keycloak's iam-egress-keycloak.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iam-egress-idp
+  namespace: fair-platform
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: iam }
+  policyTypes: [Egress]
+  egress: []
+---
 apiVersion: v1
 kind: Service
 metadata:

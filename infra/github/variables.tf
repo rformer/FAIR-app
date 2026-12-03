@@ -23,6 +23,7 @@ variable "required_checks" {
     "fleet",
     "admission-e2e",
     "helm-hook",
+    "install-kind",
     "engine",
     "proto",
     "release-verify",

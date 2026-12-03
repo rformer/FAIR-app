@@ -31,10 +31,12 @@ import (
 //   - platforms.json, for kubernetes_version;
 //   - the key store, read from the objects (KeyStoreOf).
 //
-// A bare Helm install has no decisions: no overrides (every failed finding
-// refuses), no attestations (secrets encryption, node FIPS by label are
-// what the cluster shows) and no dependency checks. The report says so
-// (Report.InCluster).
+// The install decisions come from fairctl's ConfigMap fair-install-decisions
+// (ReadInstallDecisions, F-014 T-18d): the overrides, the profile and the
+// attestations fairctl install recorded. A bare Helm install has none: no
+// overrides (every failed finding refuses), no attestations (secrets
+// encryption, node FIPS by label are what the cluster shows). The hook
+// runs no dependency checks. The report says in_cluster.
 
 // The in-cluster files: where the hook mounts the release ConfigMap, and
 // the OpenBao CA (fairctl's ConfigMap openbao-ca, optional).

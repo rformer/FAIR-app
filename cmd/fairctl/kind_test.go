@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -616,33 +617,8 @@ func (k *kindEnv) release(digests map[string]string) (pkg, keyFile string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The chart, rendered as releasegen chart does, but without the
-	// in-cluster preflight hook (deploy/k8s/hooks): see kindHooks. fairctl
-	// install's own preflight (step 3) runs as ever; the iam-migrate hook
-	// is kept.
-	chartSrc := filepath.Join(k.tmp, "chart-src")
-	o := fleet.ChartOptions{Options: fleet.Options{Release: kindRelease, Images: images, Deploy: filepath.Join(k.root, "deploy", "k8s"),
-		Keys: filepath.Join(k.root, "deploy", "k8s", "keys"), Mirror: mirror}, Hooks: kindHooks(k.root),
-		Bundled: filepath.Join(k.root, "deploy", "bundled"), Registry: fleet.DefaultRegistry}
-	if err := fleet.RenderChart(o, chartSrc); err != nil {
-		t.Fatal(err)
-	}
-	ch, err := chartloader.LoadDir(chartSrc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tgzDir := filepath.Join(k.tmp, "chart-tgz")
-	if err := os.MkdirAll(tgzDir, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	tgz, err := chartutil.Save(ch, tgzDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	chartBytes, err := os.ReadFile(tgz) // #nosec G304 -- the test's file
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The chart, rendered as releasegen chart does, with its hooks (the
+	// in-cluster preflight, iam migrate): see kindHooks.
 	platforms, err := os.ReadFile(filepath.Join(k.root, "deploy", "platforms.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -656,9 +632,40 @@ func (k *kindEnv) release(digests map[string]string) (pkg, keyFile string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The chart carries the signed release manifest and its SHA-256 for
+	// the in-cluster preflight hook (F-014 T-19), so it is rendered from
+	// the encoded manifest.
+	chart := func(manifest []byte) map[string][]byte {
+		sum := sha256.Sum256(manifest)
+		chartSrc := filepath.Join(k.tmp, "chart-src")
+		o := fleet.ChartOptions{Options: fleet.Options{Release: kindRelease, Images: images, Deploy: filepath.Join(k.root, "deploy", "k8s"),
+			Keys: filepath.Join(k.root, "deploy", "k8s", "keys"), Mirror: mirror}, Hooks: kindHooks(k.root),
+			Bundled: filepath.Join(k.root, "deploy", "bundled"), Registry: fleet.DefaultRegistry, ManifestDigest: hex.EncodeToString(sum[:]),
+			Manifest: manifest, Platforms: platforms}
+		if err := fleet.RenderChart(o, chartSrc); err != nil {
+			t.Fatal(err)
+		}
+		ch, err := chartloader.LoadDir(chartSrc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tgzDir := filepath.Join(k.tmp, "chart-tgz")
+		if err := os.MkdirAll(tgzDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		tgz, err := chartutil.Save(ch, tgzDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chartBytes, err := os.ReadFile(tgz) // #nosec G304 -- the test's file
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string][]byte{"chart/" + chartgate.ChartFile(kindRelease): chartBytes}
+	}
 	pkg = filepath.Join(k.tmp, "fair-"+kindRelease+"-airgap")
 	rt.Build(t, pkg, rt.Release{Key: key, Release: kindRelease, Images: imgs, Mirrors: mirrors, Package: true,
-		Files: map[string][]byte{"chart/" + chartgate.ChartFile(kindRelease): chartBytes, preflight.PlatformsFile: platforms},
+		Files: map[string][]byte{preflight.PlatformsFile: platforms}, FilesOf: chart,
 		Amend: func(m *releasemanifest.Manifest) {
 			m.RBAC, m.Mirrors = rbac, ms
 			v, err := releasemanifest.EngineValidationFromRecord(m.Images[releasemanifest.EngineComponent], record)
@@ -674,16 +681,14 @@ func (k *kindEnv) release(digests map[string]string) (pkg, keyFile string) {
 	return pkg, keyFile
 }
 
-// kindHooks are the chart's hook objects for the kind release: none yet.
-// The in-cluster preflight (F-014 T-19) runs without the install
-// decisions, so it refuses what kind meets only through them (overrides for
-// kindnet and the missing signature admission, Secrets encryption
-// attested), which fairctl install's own preflight accepts: until the hook
-// is given the decisions' overrides and attestations (an open design
-// decision, F-014 tasks.md T-19) the kind release leaves it out.
-// FAIR_KIND_PREFLIGHT_HOOK=1 renders it anyway.
+// kindHooks are the chart's hook objects for the kind release: the
+// in-cluster preflight and the iam-migrate Job (deploy/k8s/hooks). The hook
+// applies the install's overrides and attestations from fairctl's
+// fair-install-decisions (F-014 T-18d), so it passes where fairctl's own
+// preflight passed. FAIR_KIND_PREFLIGHT_HOOK=0 leaves the preflight hook
+// out (diagnosis only).
 func kindHooks(root string) string {
-	if os.Getenv("FAIR_KIND_PREFLIGHT_HOOK") != "1" {
+	if os.Getenv("FAIR_KIND_PREFLIGHT_HOOK") == "0" {
 		return ""
 	}
 	return filepath.Join(root, "deploy", "k8s", "hooks")
@@ -815,8 +820,10 @@ func (k *kindEnv) noSecrets(ctx context.Context, cs kubernetes.Interface, d *ins
 		bb, _ := json.Marshal(c.BinaryData)
 		places["ConfigMap "+c.Namespace+"/"+c.Name] = string(b) + string(bb)
 	}
-	if _, ok := places["ConfigMap fair-platform/fair-install"]; !ok {
-		t.Error("no fair-install ConfigMap")
+	for _, cm := range []string{"fair-install", preflight.InstallDecisionsConfigMap} {
+		if _, ok := places["ConfigMap fair-platform/"+cm]; !ok {
+			t.Errorf("no %s ConfigMap", cm)
+		}
 	}
 	logs := k.podLogs(ctx, cs)
 	if len(logs) < 10 {

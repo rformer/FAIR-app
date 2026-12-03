@@ -17,7 +17,7 @@ F-014 T-12 (design §3.4, AC-14). `fairctl install -decisions FILE` and `fairctl
 | `profile` | a built-in posture profile |
 | `currency` | ISO 4217, e.g. `USD` |
 | `license_file` | the path of the licence file (`fair.license-file.v1`, `docs/formats/fair-license-file-v1.md`), required: verified offline with the release's licence keys against `mode` before anything is created (step `decisions`), recorded with the installation, whose identifier it gives (design §3.9; F-014 T-21). A path, never the licence's content |
-| `idp` | `kind` (`saml`: `metadata_file`; `oidc`: `issuer`, `client_id`, `client_secret_file`; `keycloak`: the bundled Keycloak), `name`, `domains` |
+| `idp` | `kind` (`saml`: `metadata_file`; `oidc`: `issuer`, `client_id`, `client_secret_file`; `keycloak`: the bundled Keycloak), `name`, `domains`; for `saml` and `oidc`, `egress_cidrs` (the IdP's addresses: IPv4 ranges /8 to /32, at most 16, private ranges only when air-gapped) and `egress_ports` (default `[443]`, at most 4): iam's only egress to the IdP (the chart's `network.idpCIDRs`, `network.idpPorts`; F-014 T-18d). OIDC needs them for discovery, keys and tokens; SAML needs none. Without them iam reaches no IdP outside the cluster |
 | `admin` | the first Platform Admin: `email`, `subject` (their IdP subject) |
 | `scanner` | `access`: `grant` (with `manifest_sha256`, the permission manifest accepted) or `decline` |
 | `node_fips` | `evidence`: `probe`, or `attest` with a `reason` |
@@ -65,6 +65,7 @@ idp:
   client_id: fair-platform
   client_secret_file: secrets/oidc-client-secret
   domains: [example.com]
+  egress_cidrs: [10.20.30.0/24]
 admin:
   email: jane.admin@example.com
   subject: "00u1a2b3c4d5e6f7g8h9"

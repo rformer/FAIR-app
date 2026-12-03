@@ -162,6 +162,14 @@ spec:
     - from:
         - ipBlock: { cidr: REPLACE_WITH_INGRESS_CIDR }
       ports: [{ port: 8443, protocol: TCP }]
+    # The iam service, where the identity host resolves inside the cluster
+    # to the Keycloak Service (F-014 T-18d).
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: fair-platform }
+          podSelector:
+            matchLabels: { app.kubernetes.io/name: iam }
+      ports: [{ port: 8443, protocol: TCP }]
 ---
 # Egress: its database in the bundled PostgreSQL, DNS.
 apiVersion: networking.k8s.io/v1
@@ -183,7 +191,9 @@ spec:
     - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
 ---
 # The iam service reaches the realm (discovery, keys, tokens) at its public
-# host, through the ingress.
+# host, through the ingress, or (F-014 T-18d) at the Keycloak pods in
+# fair-identity where the host resolves inside the cluster to its Service
+# (443 to 8443; policies see the pod's port).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -197,6 +207,12 @@ spec:
     - to:
         - ipBlock: { cidr: REPLACE_WITH_INGRESS_CIDR }
       ports: [{ port: 443, protocol: TCP }]
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: fair-identity }
+          podSelector:
+            matchLabels: { app.kubernetes.io/name: keycloak }
+      ports: [{ port: 8443, protocol: TCP }]
     - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
 ---
 # The public entry, as the gateway's: TLS from the browser to the

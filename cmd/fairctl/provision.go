@@ -111,7 +111,9 @@ func (p *installProvisioning) env(r *installrun.Run) (*provisionpkg.Env, error) 
 	if p.err != nil {
 		return nil, p.err
 	}
-	p.envv.Out = r.Out
+	if r != nil {
+		p.envv.Out = r.Out
+	}
 	return p.envv, nil
 }
 
@@ -146,7 +148,13 @@ func (p *installProvisioning) database(ctx context.Context, r *installrun.Run) e
 	if err := e.Database(ctx); err != nil {
 		return err
 	}
-	return r.RecordProvisioned(installer.StepDatabase, []string{"database roles (SCRAM-SHA-256)"})
+	if err := r.RecordProvisioned(installer.StepDatabase, []string{"database roles (SCRAM-SHA-256)"}); err != nil {
+		return err
+	}
+	// Design §3.4 (decided 2026-12-03; F-014 T-18d): the release's
+	// migrations, then the installation, mode, MAC key and seed, before the
+	// chart, so that every service starts during step 7.
+	return installrun.Bootstrap(ctx, r)
 }
 
 func (p *installProvisioning) provision(ctx context.Context, r *installrun.Run) error {
@@ -170,15 +178,22 @@ func (p *installProvisioning) chart(ctx context.Context, r *installrun.Run) erro
 	if err != nil {
 		return err
 	}
+	// The install's overrides and attestations for the chart's in-cluster
+	// preflight (F-014 T-18d), written before helm install.
+	e.HookDecisions = preflight.InstallDecisionsOf(p.d, r.AllOverrides())
 	if err := e.Chart(ctx); err != nil {
 		return err
 	}
-	return r.RecordProvisioned(installer.StepChart, []string{"helm release " + provisionpkg.ReleaseName, "ConfigMap fair-release-manifest"})
+	return r.RecordProvisioned(installer.StepChart, []string{"ConfigMap " + preflight.InstallDecisionsConfigMap, "helm release " + provisionpkg.ReleaseName,
+		"ConfigMap fair-release-manifest"})
 }
 
+// migrator connects as app_migrator (steps 5 and 8 to 10; a resumed
+// install may start after step 5, so the environment is built here too).
 func (p *installProvisioning) migrator(ctx context.Context) (*pgx.Conn, error) {
-	if p.envv == nil {
-		return nil, fmt.Errorf("the database connection (provisioning): %w", installrun.ErrNotAvailable)
+	e, err := p.env(nil)
+	if err != nil {
+		return nil, fmt.Errorf("the database connection (provisioning): %w", err)
 	}
-	return p.envv.MigratorConn(ctx)
+	return e.MigratorConn(ctx)
 }

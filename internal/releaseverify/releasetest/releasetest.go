@@ -18,6 +18,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -115,6 +116,10 @@ type Release struct {
 	// (its RBAC, the engine's validation record: F-014 T-09's package
 	// fixture).
 	Amend func(m *releasemanifest.Manifest)
+	// FilesOf, when set, gives further files from the encoded release
+	// manifest (a chart that carries it and its SHA-256, F-014 T-18d),
+	// written and listed like Files.
+	FilesOf func(manifest []byte) map[string][]byte
 }
 
 // Written is what Build wrote.
@@ -201,7 +206,14 @@ func Build(t testing.TB, dir string, r Release) *Written {
 	write(t, filepath.Join(dir, releaseverify.ReleaseManifestFile), mb)
 	write(t, filepath.Join(dir, releaseverify.ReleaseManifestFile+".sig"), Sign(t, r.Key, mb))
 	sums := []string{releaseverify.ReleaseManifestFile, releaseverify.ReleaseKeyFile}
-	for n, b := range r.Files {
+	files := maps.Clone(r.Files)
+	if r.FilesOf != nil {
+		if files == nil {
+			files = map[string][]byte{}
+		}
+		maps.Copy(files, r.FilesOf(mb))
+	}
+	for n, b := range files {
 		write(t, filepath.Join(dir, filepath.FromSlash(n)), b)
 		sums = append(sums, n)
 	}

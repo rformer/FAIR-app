@@ -521,12 +521,23 @@ func TestProvisionBundled(t *testing.T) {
 		t.Errorf("streams %v", js.streams)
 	}
 
+	e.HookDecisions = preflight.InstallDecisionsOf(d, []preflight.Override{{Check: "network_plugin", Subject: "cluster/network-plugin", Reason: "kind"}})
 	if err := e.Chart(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if h.runs != 1 || c.cms["fair-platform/fair-release-manifest"]["release-manifest.json"] != "{}" {
 		t.Error("chart or release manifest")
 	}
+	// F-014 T-18d: the hook's install decisions, written before the chart.
+	if hd, err := preflight.ParseInstallDecisions([]byte(c.cms["fair-platform/fair-install-decisions"]["decisions.json"])); err != nil ||
+		len(hd.Overrides) != 1 || hd.Mode != d.Mode {
+		t.Errorf("fair-install-decisions: %+v %v", hd, err)
+	}
+	e.HookDecisions = preflight.InstallDecisionsOf(d, []preflight.Override{{Check: "x", Subject: "y", Reason: "-----BEGIN PRIVATE KEY-----"}})
+	if err := e.Chart(ctx); !errors.Is(err, preflight.ErrSecretLooking) || h.runs != 1 {
+		t.Errorf("a secret-looking override reached the hook's ConfigMap or the chart: %v (%d runs)", err, h.runs)
+	}
+	e.HookDecisions = nil
 
 	// A second run: nothing generated again, the same accounts and buckets.
 	secretsBefore := c.secrets.SecretList()

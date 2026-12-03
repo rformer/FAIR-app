@@ -61,6 +61,13 @@ type IDP struct {
 	ClientID         string   `yaml:"client_id"`     // oidc
 	ClientSecretFile string   `yaml:"client_secret_file"`
 	Domains          []string `yaml:"domains"` // email domains for home-realm discovery
+	// EgressCIDRs and EgressPorts (saml or oidc; F-014 T-18d): the IdP's
+	// addresses (IPv4 ranges /8 to /32, at most 16; private ones only when
+	// air-gapped) and ports (default 443), iam's only egress to it (the
+	// chart's network.idpCIDRs, network.idpPorts). OIDC needs them for
+	// discovery, keys and tokens; SAML needs none.
+	EgressCIDRs []string `yaml:"egress_cidrs"`
+	EgressPorts []int    `yaml:"egress_ports"`
 }
 
 // Admin is the first Platform Admin.
@@ -532,6 +539,29 @@ func (d *Decisions) Check() []Problem {
 		bad("idp.kind", "must be saml, oidc or keycloak")
 	}
 	need("idp.name", d.IDP.Name)
+	switch {
+	case d.IDP.Kind == "keycloak" && (len(d.IDP.EgressCIDRs) > 0 || len(d.IDP.EgressPorts) > 0):
+		bad("idp.egress_cidrs", "not with the bundled Keycloak (the chart reaches it)")
+	case len(d.IDP.EgressCIDRs) > 16:
+		bad("idp.egress_cidrs", "at most 16 ranges")
+	case len(d.IDP.EgressPorts) > 4:
+		bad("idp.egress_ports", "at most 4 ports")
+	case len(d.IDP.EgressPorts) > 0 && len(d.IDP.EgressCIDRs) == 0:
+		bad("idp.egress_ports", "only with idp.egress_cidrs")
+	}
+	for i, c := range d.IDP.EgressCIDRs {
+		switch {
+		case !ipv4CIDR(c) || slices.Contains(d.IDP.EgressCIDRs[:i], c):
+			bad(fmt.Sprintf("idp.egress_cidrs[%d]", i), "is not a distinct IPv4 range from /8 to /32")
+		case d.Mode == "air-gapped" && !privateCIDR(c):
+			bad(fmt.Sprintf("idp.egress_cidrs[%d]", i), "air-gapped: must be a private range (inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16)")
+		}
+	}
+	for i, port := range d.IDP.EgressPorts {
+		if port < 1 || port > 65535 || slices.Contains(d.IDP.EgressPorts[:i], port) {
+			bad(fmt.Sprintf("idp.egress_ports[%d]", i), "is not a distinct TCP port")
+		}
+	}
 	if len(d.IDP.Domains) == 0 {
 		bad("idp.domains", "at least one email domain")
 	}

@@ -38,6 +38,7 @@ import (
 
 	"github.com/rformer/fair-app/internal/credentials"
 	"github.com/rformer/fair-app/internal/installer"
+	"github.com/rformer/fair-app/internal/preflight"
 )
 
 // Env is what the provisioning steps run with. T-18a's install wiring
@@ -76,8 +77,13 @@ type Env struct {
 	// signature and the release public key (the fair-release-manifest
 	// ConfigMap, read by posture-scanner).
 	ReleaseManifest map[string][]byte
-	Out             *installer.Output
-	Now             func() time.Time
+	// HookDecisions are the install's recorded overrides and attestations
+	// for the chart's in-cluster preflight hook (F-014 T-18d): written to
+	// the ConfigMap fair-install-decisions before the chart; nil writes
+	// none.
+	HookDecisions *preflight.InstallDecisions
+	Out           *installer.Output
+	Now           func() time.Time
 	// Poll and Timeout pace waiting for workloads (defaults 2 s, 10 min).
 	Poll, Timeout time.Duration
 

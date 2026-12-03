@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -63,6 +64,22 @@ func ChartValues(d *Decisions) map[string]any {
 			nets[i] = c
 		}
 		set("network.internalCIDRs", nets)
+	}
+	// iam's egress to a brought IdP (F-014 T-18d).
+	if len(d.IDP.EgressCIDRs) > 0 {
+		nets := make([]any, len(d.IDP.EgressCIDRs))
+		for i, c := range d.IDP.EgressCIDRs {
+			nets[i] = c
+		}
+		set("network.idpCIDRs", nets)
+		ports := []any{"443"}
+		if len(d.IDP.EgressPorts) > 0 {
+			ports = make([]any, len(d.IDP.EgressPorts))
+			for i, p := range d.IDP.EgressPorts {
+				ports[i] = strconv.Itoa(p)
+			}
+		}
+		set("network.idpPorts", ports)
 	}
 	st := dep.ObjectStore
 	endpoint := BundledObjectStoreAddr

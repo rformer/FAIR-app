@@ -510,3 +510,44 @@ func TestDecisionsOpenBaoUnseal(t *testing.T) {
 		}
 	}
 }
+
+// F-014 T-18d: iam's egress to a brought IdP: IPv4 ranges /8 to /32 and
+// ports, never with the bundled Keycloak, private only when air-gapped;
+// ChartValues passes them on (ports default 443).
+func TestDecisionsIdPEgress(t *testing.T) {
+	base := exampleDecisions(t)
+	with := func(egress string) string {
+		return strings.Replace(base, "  egress_cidrs: [10.20.30.0/24]\n", egress, 1)
+	}
+	if !strings.Contains(base, "  egress_cidrs: [10.20.30.0/24]\n") {
+		t.Fatal("the example names no IdP egress")
+	}
+	for name, tc := range map[string]struct{ doc, want string }{
+		"open range":        {with("  egress_cidrs: [0.0.0.0/0]\n"), "idp.egress_cidrs[0]"},
+		"wide range":        {with("  egress_cidrs: [16.0.0.0/4]\n"), "idp.egress_cidrs[0]"},
+		"repeated":          {with("  egress_cidrs: [203.0.113.0/24, 203.0.113.0/24]\n"), "idp.egress_cidrs[1]"},
+		"port zero":         {with("  egress_cidrs: [203.0.113.0/24]\n  egress_ports: [0]\n"), "idp.egress_ports[0]"},
+		"port too high":     {with("  egress_cidrs: [203.0.113.0/24]\n  egress_ports: [70000]\n"), "idp.egress_ports[0]"},
+		"ports alone":       {with("  egress_ports: [443]\n"), "only with idp.egress_cidrs"},
+		"public air-gapped": {strings.NewReplacer("mode: self-hosted", "mode: air-gapped", "  api_server_cidr: 10.0.0.0/24\n", "  api_server_cidr: 10.0.0.0/24\n  internal_cidrs: [10.0.0.0/8]\n").Replace(with("  egress_cidrs: [203.0.113.0/24]\n")), "idp.egress_cidrs[0]"},
+	} {
+		if _, err := ParseDecisions([]byte(tc.doc)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	d, err := ParseDecisions([]byte(with("  egress_cidrs: [203.0.113.0/24, 198.51.100.7/32]\n  egress_ports: [443, 8443]\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := ChartValues(d)["network"].(map[string]any)
+	if c, p := n["idpCIDRs"].([]any), n["idpPorts"].([]any); len(c) != 2 || c[1] != "198.51.100.7/32" || len(p) != 2 || p[1] != "8443" {
+		t.Errorf("chart values: %v", n)
+	}
+	d, err = ParseDecisions([]byte(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := ChartValues(d)["network"].(map[string]any)["idpPorts"].([]any); len(p) != 1 || p[0] != "443" {
+		t.Errorf("default port: %v", p)
+	}
+}

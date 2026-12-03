@@ -317,6 +317,24 @@ func TestFreshClusterInstall(t *testing.T) {
 			if r.Result != Refused || !slices.Equal(r.Failures(), [][2]string{{"tls_endpoints", "endpoint/iam.fair-platform.svc:443"}}) {
 				t.Errorf("an existing endpoint: %s %v", r.Result, r.Failures())
 			}
+			// The release's own endpoint, already served (fairctl applied it
+			// before the chart): the CLI probes it and it stands; the
+			// in-cluster hook in pre-install marks it not assessed (F-014
+			// T-18d, design §3.4).
+			if r := run(withIAM, release, PurposeInstall); r.Result != Refused {
+				t.Errorf("the CLI, a served release endpoint: %s %v", r.Result, r.Failures())
+			}
+			api := newAPIServer(t, set(t, withIAM, f.notServed), f.version)
+			r, err := Run(context.Background(), Options{Live: api.client(t), Objects: release, Scope: fixtureScope,
+				Config:  checks.Config{Manifest: fixtureManifest(t), PSADefault: d.psaDefault, Dial: noRoute},
+				Release: "1.0.0", Purpose: PurposeInstall, Mode: ModeSelfHosted, Profile: "fedramp-moderate", Cluster: clusterOptions(t, d.name, "pass"),
+				InCluster: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tlsC := checkOf(t, r, "tls_endpoints"); r.Result != Passed || tlsC.Result != ResultNotAssessed {
+				t.Errorf("in-cluster, a served release endpoint: %s %v %s", r.Result, r.Failures(), tlsC.Result)
+			}
 		})
 	}
 }

@@ -64,12 +64,15 @@ func (r Resource) String() string {
 
 // Common resources the checks read.
 var (
-	Namespaces                      = Resource{Version: "v1", Plural: "namespaces"}
-	Nodes                           = Resource{Version: "v1", Plural: "nodes"}
-	Pods                            = Resource{Version: "v1", Plural: "pods", Namespaced: true}
-	Services                        = Resource{Version: "v1", Plural: "services", Namespaced: true}
-	PersistentVolumeClaims          = Resource{Version: "v1", Plural: "persistentvolumeclaims", Namespaced: true}
-	ServiceAccounts                 = Resource{Version: "v1", Plural: "serviceaccounts", Namespaced: true}
+	Namespaces             = Resource{Version: "v1", Plural: "namespaces"}
+	Nodes                  = Resource{Version: "v1", Plural: "nodes"}
+	Pods                   = Resource{Version: "v1", Plural: "pods", Namespaced: true}
+	Services               = Resource{Version: "v1", Plural: "services", Namespaced: true}
+	PersistentVolumeClaims = Resource{Version: "v1", Plural: "persistentvolumeclaims", Namespaced: true}
+	ServiceAccounts        = Resource{Version: "v1", Plural: "serviceaccounts", Namespaced: true}
+	// ConfigMaps: only fairctl's fair-install-decisions, read by name by the
+	// in-cluster preflight (F-014 T-18d; Client.Get).
+	ConfigMaps                      = Resource{Version: "v1", Plural: "configmaps", Namespaced: true}
 	Deployments                     = Resource{Group: "apps", Version: "v1", Plural: "deployments", Namespaced: true}
 	StatefulSets                    = Resource{Group: "apps", Version: "v1", Plural: "statefulsets", Namespaced: true}
 	DaemonSets                      = Resource{Group: "apps", Version: "v1", Plural: "daemonsets", Namespaced: true}
@@ -370,6 +373,34 @@ func (c *Client) List(ctx context.Context, r Resource, namespace string) ([]Obje
 		}
 		q.Set("continue", page.Metadata.Continue)
 	}
+}
+
+// Get returns one object of r by name (a GET like every request of this
+// client): ErrNotFound when it does not exist, ErrForbidden when RBAC
+// refuses it.
+func (c *Client) Get(ctx context.Context, r Resource, namespace, name string) (Object, error) {
+	path, err := c.path(r, namespace)
+	if err != nil {
+		return Object{}, err
+	}
+	if name == "" || strings.ContainsAny(name, "/?#") {
+		return Object{}, fmt.Errorf("kube: object name %q", name)
+	}
+	resp, err := c.get(ctx, c.http, path+"/"+url.PathEscape(name), nil)
+	if err != nil {
+		return Object{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return Object{}, fmt.Errorf("kube: get %s %s: %w", r, name, err)
+	}
+	var o Object
+	if err := json.Unmarshal(raw, &o); err != nil {
+		return Object{}, fmt.Errorf("kube: get %s %s: %w", r, name, err)
+	}
+	o.Raw = raw
+	return o, nil
 }
 
 // Version is the API server's /version.

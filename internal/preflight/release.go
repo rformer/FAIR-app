@@ -27,6 +27,13 @@ import (
 // everything as the drift scanner does (no release context); purpose
 // check, preflight alone ahead of an install (AC-21: the same report), is
 // classified as install.
+//
+// The chart's in-cluster hook in pre-install (decided 2026-12-03; F-014
+// T-18d) marks every one of the release's own endpoints not assessed when
+// it could only not be reached, served or not: fairctl install applies part
+// of the release (the bundled dependencies) before the chart, so the hook
+// sees as served what the CLI preflight saw as still to be created. Any
+// other finding on them (plaintext, an old protocol, a weak suite) stands.
 
 // Not-assessed reasons.
 const (
@@ -42,9 +49,10 @@ type releaseContext struct {
 }
 
 // newReleaseContext reads, for a purpose that is not upgrade, which of the
-// release's endpoints and probes the live cluster does not have yet. A read
-// the cluster refuses counts as existing (its findings then stand).
-func newReleaseContext(ctx context.Context, purpose string, live scanner.Reader, objs []map[string]any, ingress []string) *releaseContext {
+// release's endpoints and probes the live cluster does not have yet (the
+// in-cluster hook: every endpoint of the release). A read the cluster
+// refuses counts as existing (its findings then stand).
+func newReleaseContext(ctx context.Context, purpose string, inCluster bool, live scanner.Reader, objs []map[string]any, ingress []string) *releaseContext {
 	if purpose == PurposeUpgrade {
 		return nil
 	}
@@ -72,7 +80,7 @@ func newReleaseContext(ctx context.Context, purpose string, live scanner.Reader,
 		ns, name := str(o, "metadata", "namespace"), str(o, "metadata", "name")
 		switch o["kind"] {
 		case "Service":
-			if str(o, "spec", "type") == "ExternalName" || existing(kube.Services, ns, name) {
+			if str(o, "spec", "type") == "ExternalName" || !inCluster && existing(kube.Services, ns, name) {
 				continue
 			}
 			ports, _ := dig(o, "spec", "ports").([]any)

@@ -67,7 +67,8 @@ func meta(o map[string]any) (kind, ns, name string) {
 // applies at cluster scope for the switched-on bundled dependencies):
 //
 //   - the hooks' RBAC (the in-cluster preflight's) is read-only (get and
-//     list), never names Secrets or a wildcard, and is deleted with the hook
+//     list, or get by name on fair-install-decisions in its namespace,
+//     F-014 T-18d), never names Secrets or a wildcard, and is deleted with the hook
 //     whether it succeeds or fails (and before the next run's);
 //   - the running platform holds no cluster-wide write rights: no
 //     ClusterRoleBinding grants a ClusterRole with a write verb, and a
@@ -138,7 +139,8 @@ func TestSTRIDEF014ClusterRights(t *testing.T) {
 	if rendered == 0 {
 		t.Fatal("no combination rendered")
 	}
-	for _, k := range []string{"ClusterRole//fair-preflight", "ClusterRoleBinding//fair-preflight", "ServiceAccount/fair-platform/fair-preflight"} {
+	for _, k := range []string{"ClusterRole//fair-preflight", "ClusterRoleBinding//fair-preflight", "ServiceAccount/fair-platform/fair-preflight",
+		"Role/fair-platform/fair-preflight-decisions", "RoleBinding/fair-platform/fair-preflight-decisions"} {
 		if !hookRBAC[k] {
 			t.Errorf("no render holds the hook's %s", k)
 		}
@@ -147,15 +149,15 @@ func TestSTRIDEF014ClusterRights(t *testing.T) {
 	m := manifestFor(t, imgs, true)
 	n := 0
 	for _, e := range m.RBAC {
-		if e.Name == "fair-preflight" {
+		if e.Name == "fair-preflight" || e.Name == "fair-preflight-decisions" {
 			n++
 			if e.Optional != releasemanifest.OptionalHook {
 				t.Errorf("manifest %s: optional %q", e.Key(), e.Optional)
 			}
 		}
 	}
-	if n != 2 {
-		t.Errorf("the manifest lists %d RBAC objects of the hook, want 2", n)
+	if n != 4 {
+		t.Errorf("the manifest lists %d RBAC objects of the hook, want 4", n)
 	}
 	t.Logf("%d renders checked", rendered)
 }
@@ -194,7 +196,10 @@ func clusterRights(t *testing.T, objs []map[string]any, hookRBAC map[string]bool
 			}
 			if kind == "ClusterRole" || kind == "Role" {
 				for _, r := range rulesOf(t, o) {
-					if !slices.Equal(r.Verbs, []string{"get", "list"}) {
+					// get and list; or get alone on named objects (the
+					// one ConfigMap fair-install-decisions, F-014 T-18d).
+					named := kind == "Role" && slices.Equal(r.Verbs, []string{"get"}) && len(r.ResourceNames) > 0
+					if !slices.Equal(r.Verbs, []string{"get", "list"}) && !named {
 						fail("hook %s verbs %v on %v", key, r.Verbs, r.Resources)
 					}
 					for _, x := range append(append(slices.Clone(r.Resources), r.APIGroups...), r.Verbs...) {
@@ -258,6 +263,8 @@ func TestClusterRightsRefuses(t *testing.T) {
 		"write Role":        {[]string{"kind: Role\nmetadata: {name: r, namespace: fair-platform}\nrules: [{apiGroups: [''], resources: [configmaps], verbs: [update]}]"}, "outside fair-data"},
 		"hook kept":         {[]string{"kind: ClusterRole\nmetadata: {name: h, annotations: {helm.sh/hook: pre-install, helm.sh/hook-delete-policy: before-hook-creation}}\nrules: []"}, "not deleted on hook-succeeded"},
 		"hook secrets":      {[]string{"kind: ClusterRole\nmetadata: {name: h, " + hookAnn + "}\nrules: [{apiGroups: [''], resources: [secrets], verbs: [get, list]}]"}, "grants \"secrets\""},
+		"hook named list":   {[]string{"kind: Role\nmetadata: {name: h, namespace: fair-platform, " + hookAnn + "}\nrules: [{apiGroups: [''], resources: [configmaps], resourceNames: [x], verbs: [get, watch]}]"}, "verbs [get watch]"},
+		"hook unnamed get":  {[]string{"kind: Role\nmetadata: {name: h, namespace: fair-platform, " + hookAnn + "}\nrules: [{apiGroups: [''], resources: [configmaps], verbs: [get]}]"}, "verbs [get]"},
 		"hook watch":        {[]string{"kind: ClusterRole\nmetadata: {name: h, " + hookAnn + "}\nrules: [{apiGroups: [''], resources: [pods], verbs: [get, list, watch]}]"}, "verbs [get list watch]"},
 	} {
 		var objs []map[string]any

@@ -105,6 +105,18 @@ func (s fakeStep) Run(_ context.Context, r *installrun.Run) error {
 	return r.RecordProvisioned(s.step, s.items)
 }
 
+// fakeDatabaseStep is step 5: the roles (a fake), then its migrations and
+// records (F-014 T-18d). The database is migrated already, so the
+// release's migrations find nothing to apply, as for a resumed install.
+type fakeDatabaseStep struct{ fakeStep }
+
+func (s fakeDatabaseStep) Run(ctx context.Context, r *installrun.Run) error {
+	if err := s.fakeStep.Run(ctx, r); err != nil {
+		return err
+	}
+	return installrun.Bootstrap(ctx, r)
+}
+
 func (s fakeStep) Remove(context.Context, *installrun.Run) error {
 	s.f.mu.Lock()
 	defer s.f.mu.Unlock()
@@ -201,7 +213,7 @@ func installSteps(f *fakeProvisioning) installrun.Steps {
 			return err
 		}),
 		inst.StepCredentials: fakeStep{f, inst.StepCredentials, []string{"keystore/iam/jwt", "keystore/database/app_rw"}},
-		inst.StepDatabase:    fakeStep{f, inst.StepDatabase, []string{"role/app_rw"}},
+		inst.StepDatabase:    fakeDatabaseStep{fakeStep{f, inst.StepDatabase, []string{"role/app_rw"}}},
 		inst.StepProvision:   fakeStep{f, inst.StepProvision, []string{"bucket/fair-audit", "stream/FAIR_IAM"}},
 		inst.StepChart:       fakeStep{f, inst.StepChart, []string{"helm/fair-platform"}},
 	})
@@ -246,8 +258,8 @@ func TestInstallResume(t *testing.T) {
 	dir := t.TempDir()
 	steps := installSteps(f)
 
-	points := []string{"verify", "decisions", "preflight", "credentials", "database", "provision", "chart"}
-	points = append(append(points, installrun.RecordParts()...), "record", "events", "report")
+	points := append([]string{"verify", "decisions", "preflight", "credentials"}, installrun.BootstrapParts()...)
+	points = append(append(append(points, "database", "provision", "chart"), installrun.RecordParts()...), "record", "events", "report")
 	var codes string
 	for i, pt := range points {
 		r, done := newInstallRun(t, e, dir, d, f, cm)

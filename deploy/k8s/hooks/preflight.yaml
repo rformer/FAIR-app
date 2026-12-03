@@ -10,8 +10,10 @@
 # was rendered with and its SHA-256, platforms.json), applied over the
 # cluster as the CLI preflight does (objreader.Overlay), with the registry of
 # checks of internal/preflight, purpose install or upgrade by Helm's event.
-# A bare Helm install has no install decisions: no overrides, attestations
-# or dependency checks (the report says in_cluster).
+# The install's overrides and attestations come from fairctl's ConfigMap
+# fair-install-decisions, read by name (F-014 T-18d); a bare Helm install has
+# none: no overrides or attestations. No dependency checks (the report says
+# in_cluster).
 #
 # Chart-only: internal/fleet's RenderChart reads this directory (the fleet
 # artifact does not); the release manifest's RBAC lists the hook's
@@ -83,6 +85,40 @@ metadata:
     helm.sh/hook-weight: "-15"
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: fair-preflight }
+subjects:
+  - { kind: ServiceAccount, name: fair-preflight, namespace: fair-platform }
+---
+# F-014 T-18d (design §3.4, "The in-cluster hook sees the install's
+# decisions"): get on fairctl's one ConfigMap fair-install-decisions, by
+# name (the install's recorded overrides and attestations, never a secret);
+# a bare helm install has none. No list, no other ConfigMap.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fair-preflight-decisions
+  namespace: fair-platform
+  labels: { app.kubernetes.io/name: fair-preflight, app.kubernetes.io/part-of: fair-platform }
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-15"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [fair-install-decisions]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fair-preflight-decisions
+  namespace: fair-platform
+  labels: { app.kubernetes.io/name: fair-preflight, app.kubernetes.io/part-of: fair-platform }
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-15"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: fair-preflight-decisions }
 subjects:
   - { kind: ServiceAccount, name: fair-preflight, namespace: fair-platform }
 ---

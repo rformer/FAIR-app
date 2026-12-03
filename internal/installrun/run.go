@@ -1,8 +1,9 @@
 // Package installrun runs `fairctl install` (F-014 T-18a; design §3.4,
 // AC-09, AC-12, AC-13): the ten steps in order through installer.Progress,
 // each recorded in the install log and the fair-install ConfigMap; resume
-// from the first step not done; `install remove`; and the bodies of steps 8
-// to 10 (Record, Events, Report).
+// from the first step not done; `install remove`; the end of step 5
+// (Bootstrap: migrations, installation, mode, MAC key, seed; F-014 T-18d)
+// and the bodies of steps 8 to 10 (Record, Events, Report).
 //
 // The step bodies are a Steps table. Steps 1 to 3 (verify, decisions,
 // preflight) are fairctl's (cmd/fairctl); steps 4 to 7 (credentials,
@@ -34,6 +35,7 @@ import (
 
 	"github.com/rformer/fair-app/internal/installer"
 	"github.com/rformer/fair-app/internal/license"
+	"github.com/rformer/fair-app/internal/migrate"
 	"github.com/rformer/fair-app/internal/preflight"
 	"github.com/rformer/fair-app/pkg/audit"
 )
@@ -143,6 +145,10 @@ type Run struct {
 	DB        Database            // nil until the provisioning supplies it
 	License   Licenses            // the decisions' licence file (FileLicense, F-014 T-21)
 	Cluster   ClusterAttester     // nil until the provisioning supplies it
+	// Migrate applies the release's migrations and content over an
+	// app_migrator connection in step 5 (Bootstrap); nil: the build's own
+	// (shipped.Run).
+	Migrate func(ctx context.Context, conn *pgx.Conn) (migrate.Result, error)
 	// BreakGlassDir receives the break-glass enrollment codes (one 0600
 	// file per holder), never printed or logged.
 	BreakGlassDir string
@@ -152,8 +158,9 @@ type Run struct {
 	Out       *installer.Output // progress lines; nil for none
 	Now       func() time.Time
 	// Interrupt, when set (tests), is called at each point (a step's name
-	// after its body ran, before it is recorded done; "record:<part>" after
-	// each part of step 8 committed); an error stops the install there as
+	// after its body ran, before it is recorded done; "database:<part>"
+	// and "record:<part>" after each part of step 5's Bootstrap and of step
+	// 8 committed); an error stops the install there as
 	// an interruption would.
 	Interrupt func(point string) error
 }
@@ -373,7 +380,7 @@ type Release struct {
 	PackageDigest  string `json:"package_digest"`  // SHA-256 of package-manifest.json
 }
 
-// Installation is the recorded installation (step 8).
+// Installation is the recorded installation (step 5).
 type Installation struct {
 	InstallationID string `json:"installation_id"`
 	CustomerID     string `json:"customer_id"`

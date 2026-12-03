@@ -19,6 +19,7 @@ import (
 
 	"github.com/rformer/fair-app/internal/credentials"
 	"github.com/rformer/fair-app/internal/dbbootstrap"
+	"github.com/rformer/fair-app/internal/preflight"
 )
 
 // --- step 5: the database roles -------------------------------------------
@@ -333,6 +334,9 @@ func (e *Env) Chart(ctx context.Context) error {
 		if e.Helm == nil || e.ChartPath == "" {
 			return errors.New("provision: no chart to install")
 		}
+		if err := e.hookDecisions(ctx); err != nil {
+			return err
+		}
 		rev, err := e.Helm.InstallOrUpgrade(ctx, e.ChartPath, e.Values)
 		if err != nil {
 			return err
@@ -340,6 +344,28 @@ func (e *Env) Chart(ctx context.Context) error {
 		e.fact("chart", fmt.Sprintf("fair-platform installed (release %s, revision %d)", ReleaseName, rev))
 		return e.releaseManifest(ctx)
 	}()
+}
+
+// hookDecisions writes the ConfigMap fair-install-decisions the chart's
+// in-cluster preflight reads by name (design §3.4, decided 2026-12-03;
+// F-014 T-18d): the install's overrides and attestations, refused if any
+// value looks secret.
+func (e *Env) hookDecisions(ctx context.Context) error {
+	if e.HookDecisions == nil {
+		return nil
+	}
+	data, err := e.HookDecisions.Data()
+	if err != nil {
+		return err
+	}
+	if err := e.Cluster.ApplyConfigMap(ctx, preflight.InstallDecisionsNamespace, preflight.InstallDecisionsConfigMap,
+		map[string]string{"app.kubernetes.io/name": preflight.InstallDecisionsConfigMap, "app.kubernetes.io/part-of": "fair-platform",
+			"app.kubernetes.io/managed-by": FieldManager}, data); err != nil {
+		return err
+	}
+	e.fact("install decisions", fmt.Sprintf("ConfigMap %s written for the in-cluster preflight (%d overrides, %d attestations)",
+		preflight.InstallDecisionsConfigMap, len(e.HookDecisions.Overrides), len(e.HookDecisions.Attestations)))
+	return nil
 }
 
 // ReleaseManifestFiles are the fair-release-manifest ConfigMap's keys.

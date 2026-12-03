@@ -18,6 +18,7 @@ import (
 	"github.com/rformer/fair-app/internal/install"
 	"github.com/rformer/fair-app/internal/installer"
 	"github.com/rformer/fair-app/internal/keys"
+	"github.com/rformer/fair-app/internal/migrate/shipped"
 	"github.com/rformer/fair-app/internal/posture"
 	"github.com/rformer/fair-app/internal/preflight"
 	"github.com/rformer/fair-app/internal/risk"
@@ -40,36 +41,47 @@ func (r *Run) release() string {
 // never the secret.
 const IDPClientSecretPath = keys.MountRoot + "/" + keys.SecretsDir + "/idp-client-secret"
 
-// The parts of step 8, in order, each committed on its own and each
-// idempotent (an interrupted step 8 runs again from the first).
+// The parts of step 5 after the database roles (design §3.4, "Migrations
+// and records before the chart", decided 2026-12-03; F-014 T-18d), and of
+// step 8, in order, each committed on its own and each idempotent (an
+// interrupted step runs again from its first part). Step 5's records come
+// before the chart so that every service starts during step 7.
 const (
-	PartInstallation = "record:installation" // install.begin_install (mode, release record), then the licence (install.install_license)
-	PartMode         = "record:mode"         // posture.set_deployment_mode
-	PartMACKey       = "record:mac_key"      // dbbootstrap.InstallMACKey
-	PartSeed         = "record:seed"         // posture seed
-	PartCurrency     = "record:currency"     // risk currency
-	PartIdentity     = "record:identity"     // the first IdP and Platform Admin
-	PartScanner      = "record:scanner"      // Kubernetes-access consent
-	PartAttestations = "record:attestations" // node FIPS and storage-class attestations on the cluster
-	PartBreakGlass   = "record:break_glass"  // break-glass, when chosen
-	PartDecisions    = "record:decisions"    // install.record_decision
-	PartPreflight    = "record:preflight"    // preflight runs and deployment exceptions
+	PartMigrate      = "database:migrate"      // the release's migrations and content, as app_migrator (internal/migrate)
+	PartInstallation = "database:installation" // install.begin_install (mode, release record), then the licence (install.install_license)
+	PartMode         = "database:mode"         // posture.set_deployment_mode
+	PartMACKey       = "database:mac_key"      // dbbootstrap.InstallMACKey
+	PartSeed         = "database:seed"         // posture seed
+	PartCurrency     = "record:currency"       // risk currency
+	PartIdentity     = "record:identity"       // the first IdP and Platform Admin
+	PartScanner      = "record:scanner"        // Kubernetes-access consent
+	PartAttestations = "record:attestations"   // node FIPS and storage-class attestations on the cluster
+	PartBreakGlass   = "record:break_glass"    // break-glass, when chosen
+	PartDecisions    = "record:decisions"      // install.record_decision
+	PartPreflight    = "record:preflight"      // preflight runs and deployment exceptions
 )
+
+// BootstrapParts lists step 5's parts after the roles, in order.
+func BootstrapParts() []string {
+	return []string{PartMigrate, PartInstallation, PartMode, PartMACKey, PartSeed}
+}
 
 // RecordParts lists step 8's parts in order.
 func RecordParts() []string {
-	return []string{PartInstallation, PartMode, PartMACKey, PartSeed, PartCurrency, PartIdentity, PartScanner, PartAttestations,
-		PartBreakGlass, PartDecisions, PartPreflight}
+	return []string{PartCurrency, PartIdentity, PartScanner, PartAttestations, PartBreakGlass, PartDecisions, PartPreflight}
 }
 
-// Record is step 8 (design §3.4, §3.6): the deployment mode, licence and
-// installation identifier, MAC key, posture seed, currency, the first IdP
-// and Platform Admin, scanner consent, FIPS evidence and attestations,
-// break-glass, the decisions, the preflight runs and deployment exceptions.
-type Record struct{}
+// recordPart is one committed part of step 5 or 8.
+type recordPart struct {
+	name string
+	run  func(ctx context.Context, conn *pgx.Conn, em audit.Emitter, r *Run) error
+}
 
-// Run implements Step.
-func (Record) Run(ctx context.Context, r *Run) error {
+// runParts connects as app_migrator and runs the parts in order, each
+// followed by its interruption point. Events of the Go code (db.migrated,
+// posture.seeded, risk.currency_set, the consent) are recorded in the
+// trail as fair_owner in each part's transaction.
+func runParts(ctx context.Context, r *Run, parts []recordPart, prefix string) error {
 	if r.DB == nil {
 		return fmt.Errorf("the database connection (provisioning): %w", ErrNotAvailable)
 	}
@@ -82,18 +94,60 @@ func (Record) Run(ctx context.Context, r *Run) error {
 	if err != nil {
 		return err
 	}
-	// Events of the Go code (posture.seeded, risk.currency_set, the
-	// consent), recorded in the trail as fair_owner in each part's
-	// transaction.
 	em := audit.WithTrail(audit.Validating{Next: audit.NewMemory(), Catalog: cat}, audit.Trail{DB: conn, Role: "fair_owner"})
-	parts := []struct {
-		name string
-		run  func(ctx context.Context, conn *pgx.Conn, em audit.Emitter, r *Run) error
-	}{
+	for _, p := range parts {
+		if err := p.run(ctx, conn, em, r); err != nil {
+			return fmt.Errorf("%s: %w", strings.TrimPrefix(p.name, prefix), err)
+		}
+		if err := r.point(p.name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Bootstrap is the end of install step 5, once the database roles exist
+// (design §3.4, decided 2026-12-03; F-014 T-18d): the release's migrations
+// and content applied as app_migrator (the chart's iam-migrate hook then
+// finds nothing to do), the installation recorded with its licence, the
+// deployment mode, the posture MAC key and the seed, so that every service
+// starts healthy during step 7's helm install.
+func Bootstrap(ctx context.Context, r *Run) error {
+	return runParts(ctx, r, []recordPart{
+		{PartMigrate, recordMigrations},
 		{PartInstallation, recordInstallation},
 		{PartMode, recordMode},
 		{PartMACKey, recordMACKey},
 		{PartSeed, recordSeed},
+	}, "database:")
+}
+
+// recordMigrations applies the release's migrations and content (Run.Migrate,
+// by default the build's: shipped.Run) and records db.migrated.
+func recordMigrations(ctx context.Context, conn *pgx.Conn, em audit.Emitter, r *Run) error {
+	run := r.Migrate
+	if run == nil {
+		run = shipped.Run
+	}
+	res, err := run(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if len(res.Applied) > 0 {
+		r.say("database migrated: %d migrations applied, permission catalog version %d", len(res.Applied), res.Sync.Version)
+	}
+	return em.Emit(ctx, shipped.Event(res, r.actor()))
+}
+
+// Record is step 8 (design §3.4, §3.6): the currency, the first IdP and
+// Platform Admin, scanner consent, FIPS evidence and attestations,
+// break-glass, the decisions, the preflight runs and deployment exceptions
+// (the installation, mode, MAC key and seed are step 5's: Bootstrap).
+type Record struct{}
+
+// Run implements Step.
+func (Record) Run(ctx context.Context, r *Run) error {
+	return runParts(ctx, r, []recordPart{
 		{PartCurrency, recordCurrency},
 		{PartIdentity, recordIdentity},
 		{PartScanner, recordScanner},
@@ -101,16 +155,7 @@ func (Record) Run(ctx context.Context, r *Run) error {
 		{PartBreakGlass, recordBreakGlass},
 		{PartDecisions, recordDecisions},
 		{PartPreflight, recordPreflightRuns},
-	}
-	for _, p := range parts {
-		if err := p.run(ctx, conn, em, r); err != nil {
-			return fmt.Errorf("%s: %w", strings.TrimPrefix(p.name, "record:"), err)
-		}
-		if err := r.point(p.name); err != nil {
-			return err
-		}
-	}
-	return nil
+	}, "record:")
 }
 
 // asOwner runs f in a transaction as fair_owner (the installer's role, as
@@ -129,8 +174,8 @@ func recordInstallation(ctx context.Context, conn *pgx.Conn, _ audit.Emitter, r 
 		return errors.New("no verified release is recorded (step verify)")
 	}
 	// F-014 T-21: the decisions' licence, verified offline; it gives the
-	// installation its identifier and is recorded with it (T-18d moves
-	// this part into step 5, after the migrations).
+	// installation its identifier and is recorded with it (step 5, after
+	// the migrations: F-014 T-18d).
 	lic, err := r.VerifyLicense(ctx)
 	if err != nil {
 		return err
@@ -376,8 +421,7 @@ func Decisions(d *installer.Decisions) []Decision {
 		{Key: "mode", Value: d.Mode},
 		{Key: "profile", Value: d.Profile},
 		{Key: "currency", Value: d.Currency},
-		{Key: "idp", Value: map[string]any{"kind": d.IDP.Kind, "name": d.IDP.Name, "domains": d.IDP.Domains, "issuer": d.IDP.Issuer,
-			"client_id": d.IDP.ClientID}},
+		{Key: "idp", Value: idpDecision(d)},
 		{Key: "admin", Value: map[string]any{"email": d.Admin.Email, "subject": d.Admin.Subject}},
 		{Key: "scanner", Value: map[string]any{"access": d.Scanner.Access, "manifest_sha256": d.Scanner.ManifestSHA256}},
 	}
@@ -426,6 +470,20 @@ func Decisions(d *installer.Decisions) []Decision {
 	}
 	sortDecisions(out)
 	return out
+}
+
+// idpDecision is the IdP decision: kind, name, domains, the OIDC issuer and
+// client, and iam's egress to it when named (F-014 T-18d).
+func idpDecision(d *installer.Decisions) map[string]any {
+	v := map[string]any{"kind": d.IDP.Kind, "name": d.IDP.Name, "domains": d.IDP.Domains, "issuer": d.IDP.Issuer, "client_id": d.IDP.ClientID}
+	if len(d.IDP.EgressCIDRs) > 0 {
+		ports := d.IDP.EgressPorts
+		if len(ports) == 0 {
+			ports = []int{443}
+		}
+		v["egress"] = map[string]any{"cidrs": d.IDP.EgressCIDRs, "ports": ports}
+	}
+	return v
 }
 
 func sortDecisions(ds []Decision) {

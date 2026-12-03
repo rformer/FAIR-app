@@ -126,6 +126,7 @@ type cluster struct {
 	kubeconfig string
 	mu         sync.Mutex
 	methods    map[string]int
+	objects    map[string][]byte // single objects served by path (GET by name)
 }
 
 func newCluster(t *testing.T) *cluster {
@@ -154,7 +155,7 @@ spec: { template: { spec: { containers: [{ name: calico-node, image: quay.io/cal
 `)); err != nil {
 		t.Fatal(err)
 	}
-	c := &cluster{methods: map[string]int{}}
+	c := &cluster{methods: map[string]int{}, objects: map[string][]byte{}}
 	c.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c.mu.Lock()
 		c.methods[r.Method]++
@@ -165,6 +166,13 @@ spec: { template: { spec: { containers: [{ name: calico-node, image: quay.io/cal
 		}
 		if r.URL.Path == "/version" {
 			_ = json.NewEncoder(w).Encode(map[string]string{"gitVersion": "v1.34.1", "platform": "linux/amd64"})
+			return
+		}
+		c.mu.Lock()
+		obj, ok := c.objects[r.URL.Path]
+		c.mu.Unlock()
+		if ok {
+			_, _ = w.Write(obj)
 			return
 		}
 		for _, res := range objreader.Resources {

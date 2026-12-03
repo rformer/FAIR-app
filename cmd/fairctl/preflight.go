@@ -240,7 +240,7 @@ func preflightCmd(e *env, args []string) int {
 	if *inCluster {
 		for _, f := range []string{"decisions", "package", "key", "mode", "kubeconfig", "context"} {
 			if fs.Lookup(f).Value.String() != "" {
-				return out.Fail(name, exitUsage, installer.CodeUsage, "-in-cluster takes no -"+f+": the hook reads the release the chart carries, with no decisions (no overrides)")
+				return out.Fail(name, exitUsage, installer.CodeUsage, "-in-cluster takes no -"+f+": the hook reads the release the chart carries and fairctl's "+preflight.InstallDecisionsConfigMap)
 			}
 		}
 		return preflightInCluster(e, out)
@@ -303,9 +303,10 @@ func preflightCmd(e *env, args []string) int {
 // service-account token (read-only RBAC deleted with the hook) and the
 // release's objects the chart rendered into the hook's ConfigMap; purpose
 // install or upgrade by Helm's event (FAIR_PREFLIGHT_PURPOSE), the mode
-// the chart's (FAIR_DEPLOYMENT_MODE). There are no install decisions: no
-// overrides (every failed finding refuses), no attestations, no dependency
-// checks; the report says in_cluster. It prints the report to the Job's
+// the chart's (FAIR_DEPLOYMENT_MODE). Its overrides, profile and
+// attestations are fairctl's ConfigMap fair-install-decisions (F-014
+// T-18d), read by name; a bare helm install has none (every failed finding
+// refuses). No dependency checks; the report says in_cluster. It prints the report to the Job's
 // log and exits 1 when refused, so Helm stops before anything else is
 // applied.
 func preflightInCluster(e *env, out *installer.Output) int {
@@ -326,8 +327,25 @@ func preflightInCluster(e *env, out *installer.Output) int {
 	if err != nil {
 		return out.Fail(name, exitUsage, installer.CodeUsage, "in-cluster: "+err.Error())
 	}
+	// fairctl's recorded overrides and attestations (F-014 T-18d), read by
+	// name; none for a bare helm install.
+	var dec *preflight.InstallDecisions
+	if g, ok := live.(preflight.ObjectGetter); ok {
+		if dec, err = preflight.ReadInstallDecisions(context.Background(), g); err != nil {
+			return out.Fail(name, exitUsage, installer.CodeUsage, err.Error())
+		}
+	}
+	if dec != nil && dec.Mode != mode {
+		return out.Fail(name, exitUsage, installer.CodeUsage, fmt.Sprintf("%s is for mode %s, the chart's is %s", preflight.InstallDecisionsConfigMap, dec.Mode, mode))
+	}
 	s := preflight.ScannerSettings(rel.Objects)
 	cl := preflight.ClusterOptions{Platforms: rel.Platforms, KeyStore: preflight.KeyStoreOf(rel.Objects)}
+	var overrides []preflight.Override
+	profile := ""
+	if dec != nil {
+		overrides, profile = dec.Overrides, dec.Profile
+		cl.SecretsEncryption = dec.Attestations[preflight.AttestSecretsEncryption]
+	}
 	if cl.KeyStore.Kind == preflight.KeyStoreOpenBao {
 		ca, err := os.ReadFile(inClusterOpenBaoCA) // #nosec G304 -- the hook's mounted ConfigMap
 		switch {
@@ -341,7 +359,7 @@ func preflightInCluster(e *env, out *installer.Output) int {
 	defer cancel()
 	rep, err := preflight.Run(ctx, preflight.Options{Live: live, Objects: rel.Objects, Scope: s.Scope,
 		Config:  checks.Config{Manifest: rel.Manifest, PSADefault: s.PSADefault, IngressEndpoints: s.IngressEndpoints},
-		Release: rel.Release, Purpose: purpose, Mode: mode, Cluster: cl, InCluster: true})
+		Release: rel.Release, Purpose: purpose, Mode: mode, Profile: profile, Overrides: overrides, Cluster: cl, InCluster: true})
 	if errors.Is(err, preflight.ErrUnreachable) {
 		return out.Fail(name, installer.ExitUnreachable, installer.CodeUnreachable, err.Error())
 	} else if err != nil {
@@ -360,6 +378,11 @@ func preflightInCluster(e *env, out *installer.Output) int {
 			say(e.stderr, "fairctl preflight: %v\n", err)
 		}
 	} else {
+		if dec != nil {
+			out.Line("in-cluster: the chart's hook, with fairctl's install decisions (%s): their overrides and attestations; no dependency checks", preflight.InstallDecisionsConfigMap)
+		} else {
+			out.Line("in-cluster: the chart's hook, without install decisions: no overrides, attestations or dependency checks (fairctl install gives them)")
+		}
 		writePreflight(out, rep, rec)
 	}
 	if rep.Result == preflight.Refused {
@@ -373,9 +396,6 @@ func writePreflight(out *installer.Output, r *preflight.Report, rec *preflight.R
 	out.Fact("release", r.Release)
 	out.Fact("purpose", r.Purpose)
 	out.Fact("mode", r.Mode)
-	if r.InCluster {
-		out.Line("in-cluster: the chart's hook, without install decisions: no overrides, attestations or dependency checks (fairctl install gives them)")
-	}
 	if r.Profile != "" {
 		out.Fact("profile", r.Profile)
 	}
