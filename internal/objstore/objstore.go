@@ -277,6 +277,9 @@ func (s *Store) CheckVersioned(ctx context.Context) error {
 	return nil
 }
 
+// Bucket is the store's bucket name (for labels: never a credential).
+func (s *Store) Bucket() string { return s.bucket }
+
 // Version names one version of an object.
 type Version struct {
 	Key, VersionID string
