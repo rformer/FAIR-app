@@ -98,10 +98,13 @@ func VerifySignature(pub *ecdsa.PublicKey, statement, sig []byte) bool {
 
 // Checkpoint is a signed statement as stored and exported. Its JSON form
 // (both fields base64) is the write-once copy and a line of a checkpoints
-// file (internal/audit/evidence).
+// file (internal/audit/evidence). In a run of checkpoints an entry may
+// instead be a declared restore gap (Gap set, no statement or signature;
+// ADR-011 amendment 1), in its place in the chain.
 type Checkpoint struct {
-	Statement []byte `json:"statement"` // serialized, canonical
-	Signature []byte `json:"signature"`
+	Statement []byte     `json:"statement,omitempty"` // serialized, canonical
+	Signature []byte     `json:"signature,omitempty"`
+	Gap       *GapRecord `json:"gap,omitempty"`
 }
 
 // VerifyCheckpoints checks a run of consecutive checkpoints of one instance:
@@ -109,43 +112,122 @@ type Checkpoint struct {
 // from the first, sequence numbers contiguous, and each statement linked to
 // the one before. prev is the statement hash before the first checkpoint
 // (Genesis(instance) when it is segment 1) and nextSeq its expected seq_from.
-// keys maps key ids to public keys. It returns the parsed statements, or a
-// *Failure naming the first checkpoint that does not verify.
+// keys maps key ids to public keys. A declared restore gap in the run is
+// checked by VerifyGap and continues the numbering after its lost range.
+// It returns the parsed statements, or a *Failure naming the first
+// checkpoint that does not verify.
 func VerifyCheckpoints(instance string, prev Hash, nextSeq uint64, cps []Checkpoint, keys map[string]*ecdsa.PublicKey) ([]Statement, error) {
-	out := make([]Statement, 0, len(cps))
+	r, err := VerifyRun(instance, prev, nextSeq, cps, keys)
+	return r.Statements, err
+}
+
+// Run is a verified run of checkpoints and declared gaps.
+type Run struct {
+	Statements []Statement // the checkpoints, in order
+	Gaps       []Gap       // the declared gaps, in order
+	// Raw holds each checkpoint's serialized statement, by segment.
+	Raw map[uint64][]byte
+	// PrevChain is the chain hash before each segment's first record, for
+	// the checkpoints and for each gap's restored records (segment
+	// LostSegmentFrom), where the run shows it: not for the first
+	// checkpoint of a run that does not start at the genesis.
+	PrevChain map[uint64]Hash
+	// Next is where the trail continues after the run.
+	Next Link
+}
+
+// Link is a point the chain continues from: the last segment number used,
+// the hash the next checkpoint links to, the chain hash before the next
+// record (ChainKnown false when the run does not show it) and the next
+// record's sequence number.
+type Link struct {
+	Segment    uint64
+	Hash       Hash
+	Chain      Hash
+	ChainKnown bool
+	NextSeq    uint64
+}
+
+// VerifyRun is VerifyCheckpoints with the gaps and chain hashes it saw.
+func VerifyRun(instance string, prev Hash, nextSeq uint64, cps []Checkpoint, keys map[string]*ecdsa.PublicKey) (Run, error) {
+	r := Run{PrevChain: map[uint64]Hash{}, Raw: map[uint64][]byte{}}
+	// The chain hash before the next record is known from the genesis on,
+	// and after every checkpoint or gap.
+	var chain Hash
+	known := false
+	if nextSeq == 1 && prev == Genesis(instance) {
+		chain, known = prev, true
+	}
 	var seg uint64
-	for i, cp := range cps {
+	started := false
+	for _, cp := range cps {
+		if cp.Gap != nil {
+			if len(cp.Statement) > 0 || len(cp.Signature) > 0 {
+				return r, &Failure{Segment: seg + 1, Reason: "an entry is both a checkpoint and a gap"}
+			}
+			at := seg
+			if !started {
+				// A run that starts with a gap starts where the gap says.
+				g, err := ParseGap(cp.Gap.Declaration)
+				if err != nil {
+					return r, &Failure{Segment: 1, Reason: "restore gap: " + err.Error()}
+				}
+				at = g.RestoredSegment
+			}
+			var pc *Hash
+			if known {
+				pc = &chain
+			}
+			g, err := VerifyGap(instance, at, prev, pc, nextSeq, *cp.Gap, keys)
+			if err != nil {
+				return r, err
+			}
+			r.Gaps = append(r.Gaps, g)
+			r.PrevChain[g.LostSegmentFrom] = g.RestoredPrevChain
+			seg, started = g.LostSegmentTo, true
+			prev = GapHash(cp.Gap.Declaration)
+			chain, known = prev, true
+			nextSeq = g.LostSeqTo + 1
+			continue
+		}
 		s, err := ParseStatement(cp.Statement)
 		if err != nil {
-			return out, &Failure{Segment: seg + 1, Reason: err.Error()}
+			return r, &Failure{Segment: seg + 1, Reason: err.Error()}
 		}
-		if i == 0 {
+		if !started {
 			seg = s.Segment
+			started = true
 		} else {
 			seg++
 		}
 		switch {
 		case s.Segment != seg:
-			return out, &Failure{Segment: seg, Reason: fmt.Sprintf("missing or out of order (found segment %d)", s.Segment)}
+			return r, &Failure{Segment: seg, Reason: fmt.Sprintf("missing or out of order (found segment %d)", s.Segment)}
 		case s.Instance != instance:
-			return out, &Failure{Segment: seg, Reason: fmt.Sprintf("belongs to instance %q", s.Instance)}
+			return r, &Failure{Segment: seg, Reason: fmt.Sprintf("belongs to instance %q", s.Instance)}
 		case s.SeqFrom != nextSeq:
-			return out, &Failure{Segment: seg, Reason: fmt.Sprintf("starts at record %d, want %d", s.SeqFrom, nextSeq)}
+			return r, &Failure{Segment: seg, Reason: fmt.Sprintf("starts at record %d, want %d", s.SeqFrom, nextSeq)}
 		case s.PrevCheckpointHash != prev:
-			return out, &Failure{Segment: seg, Reason: "not linked to the previous checkpoint"}
+			return r, &Failure{Segment: seg, Reason: "not linked to the previous checkpoint"}
 		}
 		pub, ok := keys[s.KeyID]
 		if !ok {
-			return out, &Failure{Segment: seg, Reason: fmt.Sprintf("signed by unknown key %s", s.KeyID)}
+			return r, &Failure{Segment: seg, Reason: fmt.Sprintf("signed by unknown key %s", s.KeyID)}
 		}
 		if !VerifySignature(pub, cp.Statement, cp.Signature) {
-			return out, &Failure{Segment: seg, Reason: "signature does not verify"}
+			return r, &Failure{Segment: seg, Reason: "signature does not verify"}
 		}
-		out = append(out, s)
+		if known {
+			r.PrevChain[s.Segment] = chain
+		}
+		r.Statements = append(r.Statements, s)
+		r.Raw[s.Segment] = cp.Statement
 		prev = StatementHash(cp.Statement)
+		chain, known = s.ChainHash, true
 		nextSeq = s.SeqTo + 1
 	}
-	return out, nil
+	r.Next = Link{Segment: seg, Hash: prev, Chain: chain, ChainKnown: known, NextSeq: nextSeq}
+	return r, nil
 }
 
 // VerifySegment checks a segment's records against its (already verified)

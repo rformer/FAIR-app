@@ -189,8 +189,9 @@ type trail struct {
 	instance  string
 	headSeq   uint64
 	headChain integrity.Hash
-	open      uint64 // the open segment
-	cps       []integrity.Checkpoint
+	open      uint64                 // the open segment
+	cps       []integrity.Checkpoint // with the declared gaps in their places
+	gaps      []gapRow
 	wormKeys  map[uint64]string
 	archived  map[uint64]archived
 }
@@ -214,7 +215,9 @@ func (v Verifier) check(ctx context.Context, tx pgx.Tx, from uint64, full bool, 
 		return nil
 	}
 	// The checkpoints: signed, linked, contiguous; the last one is the
-	// segment before the open one.
+	// segment before the open one. A declared restore gap continues the
+	// chain after its lost range when its lost checkpoints' copies verify
+	// and chain (ADR-011 amendment 1).
 	var chain evidence.Chain
 	if len(t.cps) > 0 {
 		if from > 0 {
@@ -225,23 +228,25 @@ func (v Verifier) check(ctx context.Context, tx pgx.Tx, from uint64, full bool, 
 		if chain, err = evidence.VerifyChain(t.cps, keys); err != nil {
 			return err
 		}
-		if first := chain.Statements[0]; from == 0 && first.Segment != 1 {
+		if from == 0 && !chain.Anchored {
 			return &integrity.Failure{Segment: 1, Reason: "missing"}
+		}
+		if chain.Instance() != t.instance {
+			return fmt.Errorf("%w: the checkpoints belong to instance %q, the head to %q", evidence.ErrInvalid, chain.Instance(), t.instance)
 		}
 	} else if from > 0 {
 		return &integrity.Failure{Segment: from, Reason: "the last verified checkpoint is missing"}
 	}
-	var last integrity.Statement
+	next := integrity.Link{Hash: integrity.Genesis(t.instance), Chain: integrity.Genesis(t.instance), ChainKnown: true, NextSeq: 1}
+	if len(t.cps) > 0 {
+		next = chain.Next
+	}
+	if next.Segment+1 != t.open {
+		return &integrity.Failure{Segment: next.Segment + 1, Reason: fmt.Sprintf("missing (the open segment is %d)", t.open)}
+	}
 	if n := len(chain.Statements); n > 0 {
-		last = chain.Statements[n-1]
-		if chain.Instance() != t.instance {
-			return fmt.Errorf("%w: the checkpoints belong to instance %q, the head to %q", evidence.ErrInvalid, chain.Instance(), t.instance)
-		}
+		res.ToSegment = chain.Statements[n-1].Segment
 	}
-	if last.Segment+1 != t.open {
-		return &integrity.Failure{Segment: last.Segment + 1, Reason: fmt.Sprintf("missing (the open segment is %d)", t.open)}
-	}
-	res.ToSegment = last.Segment
 
 	// Each newly verified segment's records, or its archive.
 	for _, s := range chain.Statements {
@@ -257,7 +262,7 @@ func (v Verifier) check(ctx context.Context, tx pgx.Tx, from uint64, full bool, 
 		}
 		if a, ok := t.archived[s.Segment]; ok {
 			if full {
-				if err := v.checkArchive(ctx, s, prev, a, t.cps, chain); err != nil {
+				if err := v.checkArchive(ctx, s, prev, a, chain); err != nil {
 					return err
 				}
 			}
@@ -267,17 +272,37 @@ func (v Verifier) check(ctx context.Context, tx pgx.Tx, from uint64, full bool, 
 			return err
 		}
 	}
+	// Each declared gap: the records it restored, against the statement it
+	// makes for them, and no record numbered within its lost range.
+	for _, g := range chain.Gaps {
+		if res.FromSeq == 0 {
+			res.FromSeq = g.RestoredSeqFrom
+		}
+		if err := v.checkSegment(ctx, tx, g.Restored(), g.RestoredPrevChain); err != nil {
+			return err
+		}
+		if g.LostSeqTo > g.RestoredSeqTo {
+			var inside int64
+			switch err := tx.QueryRow(ctx, "SELECT seq FROM audit.verify_records($1, $2, 1)", int64(g.RestoredSeqTo)+1, int64(g.LostSeqTo)).Scan(&inside); // #nosec G115
+			{
+			case err == nil:
+				return &integrity.Failure{Seq: uint64(inside), Reason: fmt.Sprintf("numbered within the range restore %s declared lost", g.RestoreID)} // #nosec G115
+			case !errors.Is(err, pgx.ErrNoRows):
+				return fmt.Errorf("%w: %w", errIncomplete, err)
+			}
+		}
+	}
 
 	// The open segment, up to the head.
-	prev, firstSeq := integrity.Genesis(t.instance), uint64(1)
-	if last.Segment > 0 {
-		prev, firstSeq = last.ChainHash, last.SeqTo+1
+	if !next.ChainKnown {
+		return &integrity.Failure{Segment: next.Segment, Reason: "the chain hash before the open segment is not known"}
 	}
+	prev, firstSeq := next.Chain, next.NextSeq
 	if res.FromSeq == 0 {
 		res.FromSeq = firstSeq
 	}
 	if t.headSeq+1 < firstSeq {
-		return &integrity.Failure{Segment: last.Segment, Reason: fmt.Sprintf("the head (record %d) is behind the checkpoint", t.headSeq)}
+		return &integrity.Failure{Segment: next.Segment, Reason: fmt.Sprintf("the head (record %d) is behind the checkpoint", t.headSeq)}
 	}
 	end, _, err := v.replay(ctx, tx, firstSeq, t.headSeq, t.open, prev, false)
 	if err != nil {
@@ -366,6 +391,13 @@ func (v Verifier) read(ctx context.Context, tx pgx.Tx, from uint64) (trail, evid
 			break
 		}
 	}
+
+	gaps, err := readGaps(ctx, tx)
+	if err != nil {
+		return incomplete(err)
+	}
+	t.gaps = gaps
+	t.cps = withGaps(t.cps, gaps, from)
 
 	t.archived = map[uint64]archived{}
 	rows, err = tx.Query(ctx, "SELECT segment, object_key, version_id, digest, record_count, destroyed FROM audit.verify_archives()")
@@ -470,7 +502,7 @@ func (v Verifier) checkSegment(ctx context.Context, tx pgx.Tx, s integrity.State
 // at archive time, its checkpoint the platform's, and its records against
 // the statement. A destroyed archive is past retention: only its checkpoint
 // remains.
-func (v Verifier) checkArchive(ctx context.Context, s integrity.Statement, prev integrity.Hash, a archived, cps []integrity.Checkpoint, chain evidence.Chain) error {
+func (v Verifier) checkArchive(ctx context.Context, s integrity.Statement, prev integrity.Hash, a archived, chain evidence.Chain) error {
 	if a.destroyed {
 		return nil
 	}
@@ -494,7 +526,7 @@ func (v Verifier) checkArchive(ctx context.Context, s integrity.Statement, prev 
 	if err != nil {
 		return &integrity.Failure{Segment: s.Segment, Reason: "the archived object is unreadable: " + err.Error()}
 	}
-	want := cps[segmentIndex(chain, s.Segment)].Statement
+	want, _ := chain.Raw(s.Segment)
 	if !bytes.Equal(seg.Checkpoint.Statement, want) {
 		return &integrity.Failure{Segment: s.Segment, Reason: "the archived object holds another checkpoint"}
 	}
@@ -504,22 +536,24 @@ func (v Verifier) checkArchive(ctx context.Context, s integrity.Statement, prev 
 	return integrity.VerifySegment(s, prev, seg.Records)
 }
 
-func segmentIndex(c evidence.Chain, segment uint64) int {
-	for i, s := range c.Statements {
-		if s.Segment == segment {
-			return i
-		}
-	}
-	return -1
-}
-
 // compareCopies compares the platform's checkpoints with every version of
 // the write-once copies: each saved copy is there and identical, and every
 // copy matches a platform checkpoint (a copy beyond the platform's last
-// checkpoint means the platform's trail was cut back).
+// checkpoint means the platform's trail was cut back) or is the copy a
+// declared restore gap holds for a lost segment; every copy a gap holds is
+// there (ADR-011 amendment 1).
 func (v Verifier) compareCopies(ctx context.Context, t trail) error {
 	platform := map[uint64][]integrity.Checkpoint{}
+	lost := map[uint64]integrity.Checkpoint{}
+	for _, g := range t.gaps {
+		for i, cp := range g.record.Copies {
+			lost[g.lostFrom+uint64(i)] = cp // #nosec G115 -- an index
+		}
+	}
 	for _, cp := range t.cps {
+		if cp.Gap != nil {
+			continue
+		}
 		s, err := integrity.ParseStatement(cp.Statement)
 		if err != nil {
 			return err
@@ -549,6 +583,13 @@ func (v Verifier) compareCopies(ctx context.Context, t trail) error {
 			return &evidence.Difference{Segment: s.Segment, Reason: fmt.Sprintf("the write-once copy %s holds segment %d", o.Key, s.Segment)}
 		}
 		p := platform[s.Segment]
+		if l, ok := lost[s.Segment]; ok && len(p) == 0 {
+			if !bytes.Equal(l.Statement, cp.Statement) || !bytes.Equal(l.Signature, cp.Signature) {
+				return &evidence.Difference{Segment: s.Segment, Reason: "the write-once copy differs from the copy a restore gap declared lost"}
+			}
+			seen[o.Key] = true
+			continue
+		}
 		if len(p) == 0 {
 			return &evidence.Difference{Segment: s.Segment, Reason: "a write-once copy exists, the platform's checkpoint does not"}
 		}
@@ -560,6 +601,11 @@ func (v Verifier) compareCopies(ctx context.Context, t trail) error {
 	for seg, key := range t.wormKeys {
 		if !seen[key] {
 			return &evidence.Difference{Segment: seg, Reason: "the write-once copy recorded for this checkpoint is missing"}
+		}
+	}
+	for seg := range lost {
+		if !seen[CopyKey(t.instance, int64(seg))] { // #nosec G115 -- a segment number
+			return &evidence.Difference{Segment: seg, Reason: "the write-once copy a restore gap declared lost is missing"}
 		}
 	}
 	return nil

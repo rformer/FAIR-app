@@ -156,6 +156,7 @@ func verifyExport(args []string, stdout, stderr io.Writer) int {
 		if !res.Anchored {
 			sayln(stdout, "note: the checkpoints start after segment 1; the first is trusted on its signature")
 		}
+		gapNotes(stdout, res.Gaps)
 	}
 	return result(err, fmt.Sprintf("%d records in %d checkpointed segments", res.Records, res.Segments), stdout, stderr)
 }
@@ -199,7 +200,19 @@ func verifyArchive(args []string, stdout, stderr io.Writer) int {
 	if err == nil && !res.Anchored {
 		sayln(stdout, "note: the checkpoints start after segment 1; the first is trusted on its signature")
 	}
+	if err == nil {
+		gapNotes(stdout, res.Gaps)
+	}
 	return result(err, fmt.Sprintf("%d records in segments %v", res.Records, res.Segments), stdout, stderr)
+}
+
+// gapNotes reports each declared restore gap the evidence crosses (ADR-011
+// amendment 1): verified, but a loss the reader must see.
+func gapNotes(stdout io.Writer, gaps []integrity.Gap) {
+	for _, g := range gaps {
+		say(stdout, "note: restore %s declared segments %d to %d (records %d to %d) lost after record %d; their write-once copies verify and chain from the restored head\n",
+			g.RestoreID, g.LostSegmentFrom, g.LostSegmentTo, g.RestoredSeqTo+1, g.LostSeqTo, g.RestoredSeqTo)
+	}
 }
 
 func loadSet(p string) (evidence.CheckpointSet, error) {

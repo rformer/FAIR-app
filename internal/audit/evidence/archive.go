@@ -127,6 +127,7 @@ type ArchiveResult struct {
 	Segments []uint64
 	Records  int
 	Anchored bool
+	Gaps     []integrity.Gap // the declared restore gaps the checkpoints cross
 }
 
 // VerifyArchives checks segment archives against a checkpoints file
@@ -163,17 +164,18 @@ func VerifyArchives(archives []NamedArchive, cps []integrity.Checkpoint, keys Ke
 		all = append(all, loaded{name: a.Name, seg: seg, st: st})
 	}
 	sort.SliceStable(all, func(i, j int) bool { return all[i].st.Segment < all[j].st.Segment })
-	res := ArchiveResult{Anchored: chain.Anchored}
+	res := ArchiveResult{Anchored: chain.Anchored, Gaps: chain.Gaps}
 	for _, l := range all {
 		n := l.st.Segment
 		if named, ok := SegmentFromName(l.name); ok && named != n {
 			return res, &integrity.Failure{Segment: named, Reason: fmt.Sprintf("%s holds segment %d", l.name, n)}
 		}
 		want, ok := chain.Segment(n)
-		if !ok {
+		raw, hasRaw := chain.Raw(n)
+		if !ok || !hasRaw {
 			return res, fmt.Errorf("%w: segment %d (%s) is not in the checkpoints", ErrInsufficient, n, l.name)
 		}
-		if want.Instance != l.st.Instance || !bytes.Equal(cpStatement(cps, chain, n), l.seg.Checkpoint.Statement) {
+		if want.Instance != l.st.Instance || !bytes.Equal(raw, l.seg.Checkpoint.Statement) {
 			return res, &integrity.Failure{Segment: n, Reason: l.name + ": its checkpoint is not the one in the checkpoints"}
 		}
 		prev, ok := chain.PrevChain(n)
@@ -187,8 +189,4 @@ func VerifyArchives(archives []NamedArchive, cps []integrity.Checkpoint, keys Ke
 		res.Records += len(l.seg.Records)
 	}
 	return res, nil
-}
-
-func cpStatement(cps []integrity.Checkpoint, c Chain, n uint64) []byte {
-	return cps[c.bySegment[n]].Statement
 }

@@ -60,6 +60,7 @@ The sequencer and its timers run on one replica, which holds `pg_advisory_lock(a
 | `export` | Evidence exports (AC-32 to AC-34) | `id`, `requested_by`, `filter jsonb`, `scope_bus uuid[]`, `record_count`, `digest`, `checkpoint_segment`, `object_key`, `created_at` |
 | `verification` | Verification runs (AC-12, AC-14) | `id`, `kind ('incremental','full')`, `from_seq`, `to_seq`, `started_at`, `finished_at`, `ok`, `failed_at_seq`, `detail` |
 | `destination` | Forwarding cursors (AC-23) | `name`, `kind ('syslog','otlp')`, `last_seq`, `last_sent_at`, `last_error` |
+| `restore_gap` | Declared restore gaps (F-014 T-27, amendment 2026-12-12; ADR-011 amendment 1); append-only | `restore_id`, restored head (`restored_segment`, `restored_seq_from`, `restored_seq_to`, `restored_chain`), lost range (`lost_segment_from`, `lost_segment_to`, `lost_seq_to`), `lost_checkpoints`, the copies' statements and signatures, `declaration`, `digest`, `operator`, `declared_at` |
 | `event_type` | The catalog as data, synced at migrate (as `iam.sync_release` does for permissions) | `type`, `category`, `severities`, `requires`, `bu`, `attributes` |
 
 ### 4.2 Integrity structure (ADR-011, proposed)
@@ -75,6 +76,7 @@ The sequencer and its timers run on one replica, which holds `pg_advisory_lock(a
   - the signed checkpoint chain.
 
   Filtered exports therefore stay small (§6.6), and a contiguous range can also be checked by replaying the chain.
+- **Restore gaps (amendment, F-014 T-27).** A restore to an earlier point declares the checkpoints it lost as a gap (ADR-011 amendment 1): the restored head, the lost range and the lost checkpoints' digests, with their copies. Numbering resumes after the lost range, and the next record and checkpoint link to the gap's hash, so the gap is part of the chain. See §6.9.
 - **Truncation and rewrite.** Each checkpoint is recorded as an `audit.checkpoint` record and forwarded (§6.4), and in SaaS also written to object-locked storage (OQ3). Rewriting or truncating the platform's copy therefore no longer matches the external copies; `fair-audit-verify compare` reports the first divergence.
 
 ### 4.3 Access model
@@ -164,7 +166,7 @@ The access model follows posture's (F-015 design §5):
 ### 6.5 Verify (AC-12 to AC-14)
 - **Incremental, every 15 minutes.** Recompute the leaf and chain hashes from the last verified `seq` to the head. Check the Merkle roots and signatures of newly closed checkpoints, and that checkpoint hashes link.
 - **Full, daily.** Archived segments: fetch each object, check its digest against `archive`, and recompute its root against the checkpoint. Online records: replay the chain from the first retained checkpoint. In SaaS, also compare the platform's checkpoints with the WORM copies.
-- **Gaps.** `seq` gaps are detected by count and contiguity per segment.
+- **Gaps.** `seq` gaps are detected by count and contiguity per segment. A break in the checkpoint chain, or write-once copies past the platform's checkpoints, is accepted only where a declared restore gap covers exactly that range and its copies verify and chain (§6.9); records numbered within a gap's lost range fail.
 - **On failure:**
   - record a `verification` row with `failed_at_seq`;
   - emit `audit.verification_failed` (critical);
@@ -207,6 +209,12 @@ The access model follows posture's (F-015 design §5):
 - At 75% it emits `audit.capacity_warning` (high); at 90%, `audit.capacity_critical` (critical). The Posture tile and finding `audit_capacity` follow.
 - When `audit.submit` itself fails (for example, the database is out of space), the producer's operation fails (AC-31). No path drops events.
 
+### 6.9 Restore gaps (amendment 2026-12-12, F-014 T-27; F-014 design §3.12, D-OQ15)
+1. During a restore (`install.state()` = `restoring`), `fairctl` reads the write-once copies after the restored head (`audit.LostCopies`), checks that they are signed by trusted keys and chain from the head (`integrity.VerifyGap`), and calls `audit.declare_restore_gap(restore_id, declaration, statements, signatures, operator)` as `app_migrator` (`audit.RestoreGap.Declare`).
+2. The function checks the declaration against the trail (head, open segment, link point) and the copies' numbering, links and digests (PF014 with the rule as hint), records `restore_gap`, moves the head past the lost range (seq `lost_seq_to`, chain hash and next link the gap's hash, open segment `lost_segment_to + 1`) and submits `audit.restore_gap_declared` (high) in the same transaction.
+3. `audit.checkpoint_state` continues from the latest checkpoint or gap (`audit.link_point`); `audit.segment_leaves` serves a gap's restored records for exports; `audit.verify_gaps` gives the verifier and exports the gaps, which take their place in checkpoint runs.
+4. The verifier (incremental and full) and `fair-audit-verify` accept the gap under ADR-011 amendment 1; the full run also requires every copy the gap holds among the write-once copies, identical.
+
 ## 7. Deployment modes
 | Concern | SaaS | Self-hosted | Air-gapped |
 |---|---|---|---|
@@ -223,6 +231,7 @@ The access model follows posture's (F-015 design §5):
 | Spoofing | A service submits events as another producer | `producer` comes from the DB role (`session_user`), not from the body. Actors come from the signed DB context or the authenticated service |
 | Tampering | A DBA edits or deletes a record | No grants. Triggers refuse it. The chain and Merkle roots break, and the external checkpoint copies differ: detected within 15 minutes (incremental) or 24 hours (full) |
 | Tampering | Truncating the tail and re-signing | The signing key is outside the DB. The SIEM and WORM copies of later checkpoints expose it (`compare`) |
+| Tampering, repudiation | Using a restore to hide deleted records | A gap is accepted only when declared, chained into the trail and covering exactly the external copies, which must verify; numbers are never reused; the declaration is audited high (§6.9) |
 | Tampering | Swapping an archive object | Object Lock. Digest in `archive`. The root is checked against the signed checkpoint daily |
 | Repudiation | "I never exported that" | Exports, searches and holds are themselves records |
 | Information disclosure | An auditor reads restricted-BU before and after values | Scope-filtered definer reads (AC-19). Exports are bound to the requester's scope. No secrets in events (AC-06) |
@@ -233,7 +242,7 @@ The access model follows posture's (F-015 design §5):
 The STRIDE rows join `TestSTRIDECatalog` (`db/tests/stride_f002_test.go`).
 
 ## 9. New catalog event types
-`audit.searched` (low), `audit.history_viewed` (low), `audit.exported` (high), `audit.export_fetched` (low), `audit.checkpoint` (info), `audit.verification_failed` (critical), `audit.verification_recovered` (high), `audit.forward_backlog` (high), `audit.forward_recovered` (info), `audit.capacity_warning` (high), `audit.capacity_critical` (critical), `audit.records_archived` (info), `audit.records_destroyed` (high), `audit.hold_placed` (high), `audit.hold_released` (high). `audit.invalid_event` already exists.
+`audit.searched` (low), `audit.history_viewed` (low), `audit.exported` (high), `audit.export_fetched` (low), `audit.checkpoint` (info), `audit.verification_failed` (critical), `audit.verification_recovered` (high), `audit.forward_backlog` (high), `audit.forward_recovered` (info), `audit.capacity_warning` (high), `audit.capacity_critical` (critical), `audit.records_archived` (info), `audit.records_destroyed` (high), `audit.hold_placed` (high), `audit.hold_released` (high). `audit.invalid_event` already exists. Amendment (F-014 T-27): `audit.restore_gap_declared` (high).
 
 ## 10. Requirements traceability
 | Requirement / AC | Satisfied by |
@@ -268,6 +277,7 @@ The STRIDE rows join `TestSTRIDECatalog` (`db/tests/stride_f002_test.go`).
 - `verify-archive -checkpoints <file> -keys <trusted.pem> <segment objects…>`: recomputes the roots and chains.
 - **Trusted keys.** `-keys` names public keys obtained separately from the evidence; every signature must be by one of them. A bundle's own `keys.pem` vouches only for itself: without `-keys`, `verify-export` uses it, prints the signing key ids and warns that the result is not pinned.
 - `compare --platform <checkpoints> --external <SIEM export | WORM listing>`: reports the first segment where the copies differ, or one that is missing in either.
+- **Restore gaps (amendment, F-014 T-27).** Checkpoint runs may hold declared restore gaps (a `{"gap": …}` line); each is verified under ADR-011 amendment 1 and reported as a note, and `compare` takes the copies a gap holds as the platform's for its lost segments.
 - Exit codes: 0 intact, 1 failed (with the first failing position), 2 usage.
 - No network access. Its only dependencies are the standard library and the FIPS module.
 
@@ -559,3 +569,4 @@ The STRIDE rows join `TestSTRIDECatalog` (`db/tests/stride_f002_test.go`).
 - 2026-11-06: T-23 statements drafted (`compliance/statements/F-002.yaml`, status `draft`): one statement for each of the 18 mapped controls, with responsibility per deployment mode, what the customer does where it is shared, and the code and tests that back it. `internal/compliance` checks them (`TestF002Statements`: the controls are exactly the mapping, every path and test exists, the OSCAL output validates and is deterministic) and builds one component definition from F-001, F-002 and F-015. The task is done when Robert Former signs them off.
 - 2026-11-06: T-23 statements signed off by Robert Former (`compliance/statements/F-002.yaml` status `approved`). F-002 is complete.
 - 2026-11-06: Robert Former re-signed the amendments made during F-002: F-001 AU-2 and AU-12, F-015 AU-6, and the F-001 permission catalog version 2.
+- 2026-12-12: Amended by F-014 T-27 (F-014-AC-39; F-014 design §3.12, D-OQ15; migration 0175): `restore_gap` (§4.1), restore gaps in the integrity structure (§4.2), the verifier's gap rule (§6.5), the declaration flow (§6.9), a STRIDE row (§8), `audit.restore_gap_declared` (§9) and `fair-audit-verify` (§11). ADR-011 amendment 1 is proposed, pending acceptance by Robert Former.

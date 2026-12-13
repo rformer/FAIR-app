@@ -183,6 +183,9 @@ type ExportResult struct {
 	Pinned   bool     // verified against keys given by the caller
 	KeyIDs   []string // the keys that signed the manifest and checkpoints
 	Anchored bool     // the checkpoints reach back to segment 1
+	// Gaps are the declared restore gaps the checkpoints cross (ADR-011
+	// amendment 1): verified, and reported so the loss stays visible.
+	Gaps []integrity.Gap
 }
 
 // MaxBundleFile bounds one file in a bundle when it is read.
@@ -312,10 +315,15 @@ func VerifyExport(r io.ReaderAt, size int64, trusted Keys) (ExportResult, error)
 	if chain.Instance() != m.Instance {
 		return res, invalid("checkpoints belong to instance %q, the manifest names %q", chain.Instance(), m.Instance)
 	}
-	res.Segments, res.Anchored = len(chain.Statements), chain.Anchored
+	res.Segments, res.Anchored, res.Gaps = len(chain.Statements), chain.Anchored, chain.Gaps
 	used := map[string]bool{m.KeyID: true}
 	for _, s := range chain.Statements {
 		used[s.KeyID] = true
+	}
+	for _, g := range chain.Gaps {
+		for _, k := range lostKeyIDs(g, cps) {
+			used[k] = true
+		}
 	}
 	res.KeyIDs = sortedKeys(used)
 
@@ -378,5 +386,24 @@ func sortedKeys[V any](m map[string]V) []string {
 		out = append(out, k)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// lostKeyIDs are the keys that signed a gap's lost checkpoint copies.
+func lostKeyIDs(g integrity.Gap, cps []integrity.Checkpoint) []string {
+	var out []string
+	for _, cp := range cps {
+		if cp.Gap == nil {
+			continue
+		}
+		if d, err := integrity.ParseGap(cp.Gap.Declaration); err != nil || d.RestoreID != g.RestoreID {
+			continue
+		}
+		for _, c := range cp.Gap.Copies {
+			if s, err := integrity.ParseStatement(c.Statement); err == nil {
+				out = append(out, s.KeyID)
+			}
+		}
+	}
 	return out
 }

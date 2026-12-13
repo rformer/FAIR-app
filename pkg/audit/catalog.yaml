@@ -305,6 +305,12 @@ events:
     requires: [target]
     attributes: [destroy_after, object_key, record_count, segment, seq_from, seq_to, version_id]
     description: "An archived segment past the total retention, under no legal hold, was destroyed; its checkpoint is kept (F-002 T-19, AC-27)"
+  - type: audit.restore_gap_declared
+    category: system
+    severities: [high]
+    requires: [target]
+    attributes: [digest, lost_segment_from, lost_segment_to, lost_seq_to, restore_id, restored_segment, restored_seq]
+    description: "A restore to an earlier point declared the audit checkpoints it lost (their external copies chain from the restored head); numbering resumes after the lost range (F-014 T-27, AC-39; ADR-011 amendment 1)"
   - type: audit.searched
     category: access
     severities: [low]

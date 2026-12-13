@@ -47,15 +47,19 @@ func (s CheckpointSet) add(cp integrity.Checkpoint, where string) error {
 // streamLine is a line of a checkpoints file or of a SIEM export: either a
 // checkpoint, or an audit event (only audit.checkpoint events count).
 type streamLine struct {
-	Statement  []byte            `json:"statement"`
-	Signature  []byte            `json:"signature"`
-	Type       string            `json:"type"`
-	Attributes map[string]string `json:"attributes"`
+	Statement  []byte               `json:"statement"`
+	Signature  []byte               `json:"signature"`
+	Gap        *integrity.GapRecord `json:"gap"`
+	Type       string               `json:"type"`
+	Attributes map[string]string    `json:"attributes"`
 }
 
 // ReadCheckpointStream reads checkpoints from a checkpoints file or a SIEM
 // export of audit events (JSON lines; the events' statement and signature
-// attributes, design §6.3). Lines of other events are skipped.
+// attributes, design §6.3). Lines of other events are skipped. A declared
+// restore gap's line (ADR-011 amendment 1) contributes the copies of the
+// checkpoints it declares lost: the platform knows those segments only
+// from them, so an external copy agrees when it is the same copy.
 func ReadCheckpointStream(r io.Reader, name string) (CheckpointSet, error) {
 	set := CheckpointSet{}
 	err := lines(r, func(n int, line []byte) error {
@@ -68,6 +72,13 @@ func ReadCheckpointStream(r io.Reader, name string) (CheckpointSet, error) {
 		}
 		where := fmt.Sprintf("%s line %d", name, n)
 		switch {
+		case l.Gap != nil:
+			for i, cp := range l.Gap.Copies {
+				if err := set.add(cp, fmt.Sprintf("%s (restore gap copy %d)", where, i+1)); err != nil {
+					return err
+				}
+			}
+			return nil
 		case len(l.Statement) > 0:
 			return set.add(integrity.Checkpoint{Statement: l.Statement, Signature: l.Signature}, where)
 		case l.Type == "audit.checkpoint":

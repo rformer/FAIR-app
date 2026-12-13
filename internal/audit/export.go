@@ -380,11 +380,23 @@ func csvSafe(s string) string {
 	return s
 }
 
-// evidence reads the checkpoints from segment first through last and the
-// public keys.
+// evidence reads the checkpoints from segment first through last, with the
+// declared restore gaps among them, and the public keys. When the first
+// records are a gap's restored records (their segment's checkpoint was
+// lost), the run starts at the checkpoint before the gap, or at the gap.
 func (x Exporter) evidence(ctx context.Context, first, last uint64) ([]integrity.Checkpoint, evidence.Keys, error) {
+	gaps, err := readGaps(ctx, x.DB)
+	if err != nil {
+		return nil, nil, fmt.Errorf("audit export: restore gaps: %w", err)
+	}
+	start := first
+	for _, g := range gaps {
+		if g.lostFrom == first {
+			start = g.restoredSegment
+		}
+	}
 	var cps []integrity.Checkpoint
-	for next := first; next <= last; {
+	for next := max(start, 1); next <= last; {
 		rows, err := x.DB.Query(ctx, "SELECT segment, statement, signature FROM audit.verify_checkpoints($1, $2)", int64(next), 10000) // #nosec G115
 		if err != nil {
 			return nil, nil, fmt.Errorf("audit export: checkpoints: %w", err)
@@ -409,6 +421,13 @@ func (x Exporter) evidence(ctx context.Context, first, last uint64) ([]integrity
 		}
 		next = uint64(batch[len(batch)-1].Segment) + 1 // #nosec G115
 	}
+	var inRange []gapRow
+	for _, g := range gaps {
+		if g.lostFrom <= last {
+			inRange = append(inRange, g)
+		}
+	}
+	cps = withGaps(cps, inRange, start)
 	rows, err := x.DB.Query(ctx, "SELECT key_id, public_pem FROM audit.verify_keys()")
 	if err != nil {
 		return nil, nil, fmt.Errorf("audit export: keys: %w", err)

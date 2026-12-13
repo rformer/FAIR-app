@@ -150,6 +150,10 @@ var strideF002 = map[string][]string{
 		"db/tests:TestAuditCheckpointCloseRefusesForgeries", "db/tests:TestAuditCheckpointWORMCopies", "db/tests:TestAuditVerificationCopiesAndArchives",
 		"db/tests:TestAuditForwardSyslog", "internal/audit/evidence:TestCompare",
 	},
+	"Tampering, repudiation | Using a restore to hide deleted records": {
+		"db/tests:TestSTRIDEF014RestoreGap", "db/tests:TestRestoreGapUndeclared", "db/tests:TestRestoreGapWORMCopies",
+		"internal/audit/integrity:TestUndeclaredOrMismatchedGapFails",
+	},
 	"Tampering | Swapping an archive object": {
 		"db/tests:TestAuditArchive", "db/tests:TestAuditArchiveS3", "db/tests:TestAuditVerificationCopiesAndArchives",
 		"internal/audit/evidence:TestArchiveTamperCorpus",
