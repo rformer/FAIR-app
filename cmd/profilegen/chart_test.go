@@ -18,7 +18,7 @@ func TestReleaseCheckChartRows(t *testing.T) {
 	const root = "../.."
 	imgs := map[string]string{}
 	for i, c := range []string{"iam", "gateway", "posture", "posture-scanner", "fips-probe", "audit", "risk", "notify", "integrate",
-		"engine-gate", "engine", fleet.OpenBaoComponent, fleet.FairctlComponent, "postgres", "nats", "versitygw", "keycloak"} {
+		"engine-gate", "engine", fleet.OpenBaoComponent, fleet.FairctlComponent, "pgbackup", "postgres", "nats", "versitygw", "keycloak"} {
 		imgs[c] = fmt.Sprintf("%s/fair-%s@sha256:%064x", fleet.DefaultRegistry, c, i+1)
 	}
 	third, err := fleet.LoadThirdParty(filepath.Join(root, "deploy/third-party-images.json"))

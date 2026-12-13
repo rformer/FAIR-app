@@ -380,6 +380,18 @@ events:
     severities: [high]
     attributes: [user_id]
     description: "The nightly reconciliation found a user's stored scope out of date and repaired it"
+  - type: backup.completed
+    category: configuration
+    severities: [info]
+    requires: [target]
+    attributes: [components, destination, manifest_digest, origin, point_in_time, purpose, set_id]
+    description: "A backup set (fair.backup.v1) was written and verified after writing: its manifest signature and every chunk read back and digested (fairctl backup run or keys, or the fair-backup CronJob) (F-014 T-24, AC-35, AC-36)"
+  - type: backup.failed
+    category: system
+    severities: [high]
+    requires: [target]
+    attributes: [destination, error, origin, purpose, set_id]
+    description: "A backup set could not be written or did not verify after writing (F-014 T-24, AC-35, AC-41)"
   - type: banner.changed
     category: configuration
     severities: [high]

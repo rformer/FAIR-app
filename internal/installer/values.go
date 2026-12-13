@@ -99,6 +99,12 @@ func ChartValues(d *Decisions) map[string]any {
 			set("stores."+name+".caFile", "")
 		}
 	}
+	// The bundled PostgreSQL's backup bucket (F-014 T-24), on the same store.
+	set("stores.backup.bucket", st.BackupBucketName())
+	set("stores.backup.endpoint", endpoint)
+	if st.Region != "" {
+		set("stores.backup.region", st.Region)
+	}
 	if q := d.Sizes.AuditStorageQuota; q != "" {
 		set("audit.storageQuota", q+"B") // 500Gi -> 500GiB
 	}

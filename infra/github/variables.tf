@@ -42,6 +42,7 @@ variable "required_checks" {
     "images (engine-gate)",
     "images (engine)",
     "images (fairctl)",
+    "images (pgbackup)",
     "images (postgres)",
     "images (nats)",
     "images (openbao)",

@@ -79,12 +79,11 @@ func init() {
 				fs.Var(&multi{}, "override", "proceed past a failed check: CHECK:SUBJECT=REASON (repeatable)")
 			}}),
 		planned("rollback", "", "roll back to the previous release's images", spec{flags: clusterFlags}),
-		planned("backup run", "[-to DIR]", "take a backup now", spec{flags: clusterFlags, more: func(fs *flag.FlagSet) { fs.String("to", "", "write the backup set to DIR") }}),
-		planned("backup schedule", "", "show or set the backup schedule", spec{flags: clusterFlags}),
-		planned("backup list", "", "list backup sets", spec{flags: clusterFlags}),
-		planned("backup verify", "ID", "verify a backup set", spec{flags: clusterFlags, args: 1}),
-		planned("backup keys", "-to DIR", "export the backup and key-escrow keys", spec{required: []string{"to"}, flags: clusterFlags,
-			more: func(fs *flag.FlagSet) { fs.String("to", "", "the directory to write the keys to") }}),
+		{"backup run", "-decisions FILE [-to DIR] [-package DIR] | -in-cluster", "take a backup set at T now and verify it", backupRunCmd},
+		{"backup schedule", "-decisions FILE [-cron SPEC] [-image REF]", "create or change the fair-backup CronJob", backupScheduleCmd},
+		{"backup list", "-decisions FILE [-n N]", "list the recorded backup sets", backupListCmd},
+		{"backup verify", "-decisions FILE [-dir DIR] ID", "verify a recorded backup set", backupVerifyCmd},
+		{"backup keys", "-decisions FILE -to DIR", "snapshot the key store under the key-escrow key", backupKeysCmd},
 		planned("restore", "-backup ID [-target-time T] [-new-cluster]", "restore a backup set",
 			spec{required: []string{"backup"}, flags: clusterFlags, more: func(fs *flag.FlagSet) {
 				fs.String("backup", "", "the backup set")

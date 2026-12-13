@@ -350,10 +350,12 @@ jobs:
   # a release of this checkout's images signed with a throwaway key
   # (TestInstallKind), then the kind leg of TestSTRIDEF014NoSecrets: no
   # generated secret in the output, install log, ConfigMaps, Helm release
-  # records, chart values, report or pod logs.
+  # records, chart values, report or pod logs. F-014 T-24: TestBackupRestore
+  # installs again (bundled, Kubernetes Secrets) and takes a verified backup
+  # set at T, by hand and from the fair-backup CronJob.
   install-kind:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 260
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -368,8 +370,9 @@ jobs:
       - name: fairctl install end to end on kind, and its no-secrets scan
         env:
           FAIR_TEST_INSTALL_KIND: "1"
+          FAIR_TEST_BACKUP_KIND: "1"
           GOFIPS140: v1.0.0
-        run: go test -count=1 -v -timeout 140m -run TestInstallKind ./cmd/fairctl/
+        run: go test -count=1 -v -timeout 250m -run '^(TestInstallKind|TestBackupRestore)$' ./cmd/fairctl/
 
   # F-014 T-33 (F-014-AC-05, AC-06; design §3.17): the install matrix's
   # reduced leg for pull requests that change the deployment or the
@@ -433,7 +436,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [iam, gateway, posture, posture-scanner, fips-probe, audit, risk, notify, integrate, engine-gate, engine, fairctl, postgres, nats, openbao, versitygw, keycloak]
+        component: [iam, gateway, posture, posture-scanner, fips-probe, audit, risk, notify, integrate, engine-gate, engine, fairctl, pgbackup, postgres, nats, openbao, versitygw, keycloak]
     permissions:
       contents: read
       packages: write   # push to GHCR (main only)
@@ -455,6 +458,7 @@ jobs:
       digest-engine-gate: ${{ steps.push.outputs.digest-engine-gate }}
       digest-engine: ${{ steps.push.outputs.digest-engine }}
       digest-fairctl: ${{ steps.push.outputs.digest-fairctl }}
+      digest-pgbackup: ${{ steps.push.outputs.digest-pgbackup }}
       digest-postgres: ${{ steps.push.outputs.digest-postgres }}
       digest-nats: ${{ steps.push.outputs.digest-nats }}
       digest-openbao: ${{ steps.push.outputs.digest-openbao }}
@@ -516,7 +520,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [iam, gateway, posture, posture-scanner, fips-probe, audit, risk, notify, integrate, engine-gate, engine, fairctl, postgres, nats, openbao, versitygw, keycloak]
+        component: [iam, gateway, posture, posture-scanner, fips-probe, audit, risk, notify, integrate, engine-gate, engine, fairctl, pgbackup, postgres, nats, openbao, versitygw, keycloak]
     permissions:
       actions: read
       id-token: write
@@ -536,7 +540,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [iam, gateway, posture, posture-scanner, fips-probe, audit, risk, notify, integrate, engine-gate, engine, fairctl, postgres, nats, openbao, versitygw, keycloak]
+        component: [iam, gateway, posture, posture-scanner, fips-probe, audit, risk, notify, integrate, engine-gate, engine, fairctl, pgbackup, postgres, nats, openbao, versitygw, keycloak]
     permissions:
       contents: read
       packages: read

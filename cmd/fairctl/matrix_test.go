@@ -121,6 +121,16 @@ type installParams struct {
 	PodCIDR       string
 	InternalCIDRs []string
 	Timings       string
+	// Prefix names the kind cluster (default "fair-install-"); KeyStore
+	// "kubernetes-secrets" keeps a bundled leg's keys in Kubernetes Secrets
+	// in place of the bundled OpenBao (F-014 T-24's TestBackupRestore).
+	Prefix   string
+	KeyStore string
+}
+
+// bundledOpenBao reports whether the leg's key store is the bundled OpenBao.
+func (p installParams) bundledOpenBao() bool {
+	return p.Deps == depsBundled && p.KeyStore != "kubernetes-secrets"
 }
 
 // paramsFromEnv reads a leg's parameters; anything unknown fails the test.
@@ -202,6 +212,15 @@ type installResult struct {
 	Kube      *provisionpkg.Kube
 	Release   []map[string]any
 	Decisions *installer.Decisions
+	// The leg's environment for tests that go on (TestBackupRestore): the
+	// cluster, the start, the temporary directory, the decisions file, the
+	// verified package and fairctl's environment.
+	Env     *kindEnv
+	Start   time.Time
+	Tmp     string
+	DecFile string
+	Package string
+	Vars    map[string]string
 }
 
 // installTiming are a leg's durations.
@@ -281,6 +300,25 @@ func (k *kindEnv) idpDecisions(dir string) string {
 // dependencyDecisions is the key_store, tls and dependencies sections
 // (collector excepted).
 func (k *kindEnv) dependencyDecisions() string {
+	if k.p.Deps == depsBundled && !k.p.bundledOpenBao() {
+		return `key_store:
+  kind: kubernetes-secrets
+tls:
+  issuer: installation-ca
+dependencies:
+  postgres:
+    bundled: true
+  nats:
+    bundled: true
+  object_store:
+    bundled: true
+    audit_bucket: fair-audit
+    report_bucket: fair-reports
+    worm_bucket: fair-audit-worm
+  keycloak:
+    bundled: true
+`
+	}
 	if k.p.Deps == depsBundled {
 		return `key_store:
   kind: openbao

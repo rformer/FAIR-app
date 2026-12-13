@@ -21,7 +21,7 @@ const root = "../.."
 // components are the release's images: the platform's, the bundled
 // dependencies' (F-014 T-07) and the hooks' (fairctl).
 var components = []string{"iam", "gateway", "posture", "posture-scanner", "fips-probe", "audit", "risk", "notify", "integrate",
-	"engine-gate", "engine", fleet.OpenBaoComponent, fleet.FairctlComponent, "postgres", "nats", "versitygw", "keycloak"}
+	"engine-gate", "engine", fleet.OpenBaoComponent, fleet.FairctlComponent, "pgbackup", "postgres", "nats", "versitygw", "keycloak"}
 
 // releaseImages names each component's image by a digest of its own.
 func releaseImages() map[string]string {

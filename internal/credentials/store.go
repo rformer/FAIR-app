@@ -308,3 +308,8 @@ func cloneData(d map[string][]byte) map[string][]byte {
 func equalData(a, b map[string][]byte) bool {
 	return maps.EqualFunc(a, b, bytes.Equal)
 }
+
+// Get reads a delivered entry (fairctl backup keys, F-014 T-24).
+func (s Stores) Get(ctx context.Context, l Location) (map[string][]byte, bool, error) {
+	return s.get(ctx, l)
+}

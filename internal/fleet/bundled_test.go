@@ -327,7 +327,9 @@ func TestBundledManifests(t *testing.T) {
 			}
 			subs, _ := dig(o, "subjects").([]any)
 			for _, s := range subs {
-				if dig(s, "namespace") != ns {
+				// The one exception: the fair-backup CronJob (fair-platform) asks
+				// for base backups of fair-db (F-014 T-24).
+				if dig(s, "namespace") != ns && (k != "RoleBinding/fair-data/fair-backup" || dig(s, "namespace") != "fair-platform") {
 					t.Errorf("%s: subject %v outside %v", k, s, ns)
 				}
 			}

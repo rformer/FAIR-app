@@ -43,6 +43,7 @@ var sqlHelpers = map[string]int{
 	"framework.emit":             0, // F-013 T-05
 	"install.emit":               0, // F-014 T-05
 	"install.license_emit":       0, // F-014 T-21
+	"install.backup_emit":        0, // F-014 T-24
 }
 
 // dynamicTypes are types built at run time from a fixed set of parts.
@@ -565,7 +566,7 @@ func TestNoSecretsInEvents(t *testing.T) {
 var sqlAttrArgs = map[string]int{
 	"iam.authn_event": 4, "iam.breakglass_event": 4, "iam.bu_event": 4, "iam.catalog_audit": 3, "iam.idp_event": 4,
 	"iam.review_event": 5, "iam.role_event": 5, "iam.sa_event": 5, "iam.scim_event": 5, "iam.sod_event": 4,
-	"install.license_emit": 4,
+	"install.license_emit": 4, "install.backup_emit": 4,
 }
 
 // jsonbKeys are the literal keys of a jsonb_build_object(...) call, given

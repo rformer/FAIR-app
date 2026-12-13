@@ -135,6 +135,11 @@ var ChartEnv = map[string]string{
 	// a brought store the system roots verify.
 	"FAIR_AUDIT_STORE_CA_FILE":  "stores.audit.caFile",
 	"FAIR_REPORT_STORE_CA_FILE": "stores.report.caFile",
+	// The bundled PostgreSQL's backup destination (F-014 T-24): the
+	// pgbackup plugin's bucket.
+	"FAIR_BACKUP_STORE_BUCKET":   "stores.backup.bucket",
+	"FAIR_BACKUP_STORE_ENDPOINT": "stores.backup.endpoint",
+	"FAIR_BACKUP_STORE_REGION":   "stores.backup.region",
 }
 
 // DatabaseHeadroomGiB is what the bundled database's volume holds beyond
@@ -254,6 +259,9 @@ var staticValues = []chartValue{
 	{"stores.report.region", kindRegion, "The report store's region.", nil},
 	{"stores.audit.caFile", kindCAFile, "The audit store's CA file, delivered with its credentials (the installation CA for the bundled store); empty for a store the system roots verify.", nil},
 	{"stores.report.caFile", kindCAFile, "The report store's CA file, delivered with its credentials (the installation CA for the bundled store); empty for a store the system roots verify.", nil},
+	{"stores.backup.bucket", kindBucket, "The backup bucket (versioned) the bundled PostgreSQL's backup plugin writes its encrypted WAL and base backups to (F-014 T-24).", nil},
+	{"stores.backup.endpoint", kindHostPort, "The backup bucket's S3 endpoint, host:port (TLS).", nil},
+	{"stores.backup.region", kindRegion, "The backup bucket's region.", nil},
 	{"audit.storageQuota", kindSize, "Storage the audit trail may use in the database (FAIR_AUDIT_STORAGE_QUOTA; sizing guide).", nil},
 	{"scanner.enabled", kindSwitch, "Run posture-scanner: only when the administrator granted it Kubernetes access (consent, F-015 T-30).", true},
 	{"fipsProbe.enabled", kindSwitch, "Run fips-probe on every node (node FIPS evidence by probe; off when nodes are attested by label).", true},

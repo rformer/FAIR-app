@@ -1,0 +1,204 @@
+# F-014 T-24 (F-014-AC-35, AC-36; design §3.11, D-OQ2; ADR-022): the
+# bundled PostgreSQL's backup plugin, cmd/pgbackup, a CloudNativePG plugin
+# (CNPG-I). Its operator process runs here beside the operator, which finds
+# it by this Service's cnpg.io/pluginName label and annotations and reaches
+# it over mutual TLS 1.3 (fairctl's certificates: pgbackup-tls, the server's,
+# pinned by the operator; pgbackup-client-tls, the operator's, pinned here).
+# It injects the instance sidecar (the same image, "instance") into every
+# PostgreSQL pod of fair-db, which encrypts each WAL segment and base backup
+# under the backup key (fair.backup.v1) before it leaves the pod and writes
+# it to the backup bucket (FAIR_BACKUP_STORE_*). The sidecar's keys and the
+# bucket's credentials are the Secrets pgbackup-key, pgbackup-signing and
+# backup-store in fair-data (fairctl's; the bundled dependencies take theirs
+# from Kubernetes Secrets, design §3.6), mounted only into the sidecar.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pgbackup
+  namespace: fair-data
+  labels: { app.kubernetes.io/name: pgbackup, app.kubernetes.io/part-of: fair-platform }
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pgbackup
+  namespace: fair-data
+  labels: { app.kubernetes.io/name: pgbackup, app.kubernetes.io/part-of: fair-platform }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: pgbackup }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: pgbackup, app.kubernetes.io/part-of: fair-platform }
+    spec:
+      serviceAccountName: pgbackup
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532 # Secret files are 0440: group-readable, never world-readable
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: pgbackup
+          image: ghcr.io/rformer/fair-pgbackup:REPLACE_WITH_DIGEST
+          args: ["operator"]
+          ports: [{ name: grpc, containerPort: 9090 }]
+          env:
+            # The sidecar it injects: its own image.
+            - { name: FAIR_PGBACKUP_IMAGE, value: ghcr.io/rformer/fair-pgbackup:REPLACE_WITH_DIGEST }
+            # The backup destination (an S3 bucket, versioned).
+            - { name: FAIR_BACKUP_STORE_ENDPOINT, value: versitygw.fair-objects.svc:443 }
+            - { name: FAIR_BACKUP_STORE_BUCKET, value: fair-backup }
+            - { name: FAIR_BACKUP_STORE_REGION, value: us-east-1 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          livenessProbe:
+            tcpSocket: { port: grpc }
+            periodSeconds: 10
+          readinessProbe:
+            tcpSocket: { port: grpc }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          volumeMounts:
+            - { name: server-tls, mountPath: /tls/server, readOnly: true }
+            - { name: client-tls, mountPath: /tls/client, readOnly: true }
+      volumes:
+        - name: server-tls
+          secret:
+            secretName: pgbackup-tls
+            defaultMode: 0440
+            items:
+              - { key: tls.crt, path: tls.crt }
+              - { key: tls.key, path: tls.key }
+        - name: client-tls
+          secret:
+            secretName: pgbackup-client-tls
+            defaultMode: 0440
+            items:
+              - { key: tls.crt, path: tls.crt }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pgbackup
+  namespace: fair-data
+  labels:
+    app.kubernetes.io/name: pgbackup
+    app.kubernetes.io/part-of: fair-platform
+    cnpg.io/pluginName: pgbackup.fair-platform.io
+  annotations:
+    cnpg.io/pluginClientSecret: pgbackup-client-tls
+    cnpg.io/pluginServerSecret: pgbackup-tls
+    cnpg.io/pluginPort: "9090"
+spec:
+  selector: { app.kubernetes.io/name: pgbackup }
+  ports: [{ name: grpc, port: 9090, targetPort: grpc }]
+---
+# Ingress: the CloudNativePG operator only. The operator process reaches
+# nothing (no egress).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pgbackup
+  namespace: fair-data
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: pgbackup }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/name: cloudnative-pg }
+      ports: [{ port: 9090, protocol: TCP }]
+---
+# The instance sidecars' egress to the backup bucket on the bundled object
+# store's pod port (policies apply after Service translation).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fair-db-egress-backup
+  namespace: fair-data
+spec:
+  podSelector:
+    matchLabels: { cnpg.io/cluster: fair-db }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: fair-objects }
+          podSelector:
+            matchLabels: { app.kubernetes.io/name: versitygw }
+      ports: [{ port: 7070, protocol: TCP }]
+---
+# The fair-backup CronJob (`fairctl backup schedule`, design §3.11): its
+# ServiceAccount, the one right it holds (asking the operator for a base
+# backup through a Backup of fair-db, and reading it back), and its egress.
+# The CronJob itself is fairctl's; its credentials are Secret volumes.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fair-backup
+  namespace: fair-platform
+  labels: { app.kubernetes.io/name: fair-backup, app.kubernetes.io/part-of: fair-platform }
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fair-backup
+  namespace: fair-data
+  labels: { app.kubernetes.io/name: fair-backup, app.kubernetes.io/part-of: fair-platform }
+rules:
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [backups]
+    verbs: [create, get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fair-backup
+  namespace: fair-data
+  labels: { app.kubernetes.io/name: fair-backup, app.kubernetes.io/part-of: fair-platform }
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fair-backup
+subjects:
+  - kind: ServiceAccount
+    name: fair-backup
+    namespace: fair-platform
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fair-backup-egress
+  namespace: fair-platform
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: fair-backup }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: fair-data }
+          podSelector:
+            matchLabels: { cnpg.io/cluster: fair-db }
+      ports: [{ port: 5432, protocol: TCP }]
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: fair-objects }
+          podSelector:
+            matchLabels: { app.kubernetes.io/name: versitygw }
+      ports: [{ port: 7070, protocol: TCP }]
+    - to:
+        - ipBlock: { cidr: REPLACE_WITH_APISERVER_CIDR }
+      ports: [{ port: 443, protocol: TCP }, { port: 6443, protocol: TCP }]
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]

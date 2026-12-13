@@ -173,7 +173,7 @@ type bucketSpec struct {
 
 func bucketsOf(d *installer.Decisions) []bucketSpec {
 	st := d.Dependencies.ObjectStore
-	out := []bucketSpec{{"audit-store", st.AuditBucket, true}, {"report-store", st.ReportBucket, false}}
+	out := []bucketSpec{{"audit-store", st.AuditBucket, true}, {"report-store", st.ReportBucket, false}, {"backup-store", st.BackupBucketName(), false}}
 	if st.WORMBucket != "" {
 		out = append(out, bucketSpec{"audit-worm", st.WORMBucket, true})
 	}

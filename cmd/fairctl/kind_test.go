@@ -83,7 +83,7 @@ const (
 
 // kindComponents are the Dockerfile targets of the release's images.
 var kindComponents = []string{"iam", "gateway", "posture", "posture-scanner", "fips-probe", "audit", "risk", "notify", "integrate",
-	"engine-gate", "engine", "fairctl", "openbao", "nats", "versitygw", "postgres", "keycloak"}
+	"engine-gate", "engine", "fairctl", "openbao", "nats", "versitygw", "postgres", "keycloak", "pgbackup"}
 
 type kindEnv struct {
 	t          *testing.T
@@ -152,7 +152,11 @@ func installKind(t *testing.T, p installParams) *installResult {
 	suffix := make([]byte, 4)
 	_, _ = rand.Read(suffix)
 	tmp := t.TempDir()
-	k := &kindEnv{t: t, root: root, tmp: tmp, name: "fair-install-" + hex.EncodeToString(suffix), kubeconfig: filepath.Join(tmp, "kubeconfig"),
+	prefix := p.Prefix
+	if prefix == "" {
+		prefix = "fair-install-"
+	}
+	k := &kindEnv{t: t, root: root, tmp: tmp, name: prefix + hex.EncodeToString(suffix), kubeconfig: filepath.Join(tmp, "kubeconfig"),
 		p: p, network: "kind"}
 	if p.Cluster == clusterExisting {
 		// An existing cluster (RKE2, MicroShift: scripts/install-cluster.sh)
@@ -453,7 +457,7 @@ openshift: ` + strconv.FormatBool(p.Distribution == "openshift") + `
 	// The bundled OpenBao (bundled legs; the brought legs keep their keys in
 	// Kubernetes Secrets): the shares are only in the custodian files (0600),
 	// and a later run generates its token from them.
-	if p.Deps == depsBundled {
+	if p.bundledOpenBao() {
 		for i := range 3 {
 			f := filepath.Join(cust, fmt.Sprintf("share-%d", i+1))
 			fi, err := os.Stat(f)
@@ -497,7 +501,8 @@ openshift: ` + strconv.FormatBool(p.Distribution == "openshift") + `
 	// --- the kind leg of TestSTRIDEF014NoSecrets -----------------------------------------
 	k.noSecrets(ctx, cs, d, kv, shares, outputs, logFile)
 	k.step("no-secrets scan", start)
-	return &installResult{Preflight: pre.Report, Kube: kube, Release: objs, Decisions: d}
+	return &installResult{Preflight: pre.Report, Kube: kube, Release: objs, Decisions: d,
+		Env: k, Start: start, Tmp: tmp, DecFile: dec, Package: pkg, Vars: vars}
 }
 
 // images builds every component, pushes it and the mirrored third-party
@@ -797,8 +802,8 @@ func (k *kindEnv) ready(ctx context.Context, cs kubernetes.Interface) {
 			}
 		}
 	}
-	if k.p.Deps != depsBundled {
-		return // the brought legs keep their keys in Kubernetes Secrets
+	if !k.p.bundledOpenBao() {
+		return // the brought legs (and KeyStore kubernetes-secrets) keep their keys in Kubernetes Secrets
 	}
 	if ss, err := cs.AppsV1().StatefulSets("openbao").Get(ctx, "openbao", metav1.GetOptions{}); err != nil || ss.Status.ReadyReplicas != 3 {
 		t.Errorf("OpenBao: not every server unsealed (%v)", err)
@@ -948,4 +953,12 @@ func (k *kindEnv) diagnose() {
 		out = out[len(out)-8000:]
 	}
 	k.t.Logf("events:\n%s", out)
+	// The bundled database's operator and its backup plugin explain a
+	// Cluster that never becomes ready.
+	if k.p.Deps == depsBundled {
+		for _, d := range []string{"cnpg-controller-manager", "pgbackup"} {
+			out, _ = k.cmd(time.Minute, "kubectl", "--kubeconfig", k.kubeconfig, "-n", "fair-data", "logs", "deploy/"+d, "--all-containers", "--tail=60")
+			k.t.Logf("logs fair-data/%s:\n%s", d, out)
+		}
+	}
 }

@@ -269,16 +269,31 @@ type NATS struct {
 
 // ObjectStore is the S3 store for the audit trail and reports.
 type ObjectStore struct {
-	Bundled       bool   `yaml:"bundled"`
-	Endpoint      string `yaml:"endpoint"`
-	Region        string `yaml:"region"`
-	AuditBucket   string `yaml:"audit_bucket"`
-	ReportBucket  string `yaml:"report_bucket"`
-	WORMBucket    string `yaml:"worm_bucket"`
+	Bundled      bool   `yaml:"bundled"`
+	Endpoint     string `yaml:"endpoint"`
+	Region       string `yaml:"region"`
+	AuditBucket  string `yaml:"audit_bucket"`
+	ReportBucket string `yaml:"report_bucket"`
+	WORMBucket   string `yaml:"worm_bucket"`
+	// BackupBucket is the backup destination's bucket on this store (F-014
+	// T-24; versioned): the bundled PostgreSQL's WAL and base backups and
+	// fairctl backup run's sets. Default fair-backup.
+	BackupBucket  string `yaml:"backup_bucket"`
 	AccessKeyFile string `yaml:"access_key_file"`
 	SecretKeyFile string `yaml:"secret_key_file"`
 	CAFile        string `yaml:"ca_file"`
 	CreateBuckets bool   `yaml:"create_buckets"`
+}
+
+// DefaultBackupBucket is the backup bucket when the decisions name none.
+const DefaultBackupBucket = "fair-backup"
+
+// BackupBucketName is the backup bucket (DefaultBackupBucket by default).
+func (o ObjectStore) BackupBucketName() string {
+	if o.BackupBucket == "" {
+		return DefaultBackupBucket
+	}
+	return o.BackupBucket
 }
 
 // Collector is the OpenTelemetry Collector.
@@ -768,6 +783,9 @@ func (d *Decisions) Check() []Problem {
 	}
 	for f, v := range map[string]string{"dependencies.object_store.audit_bucket": st.AuditBucket, "dependencies.object_store.report_bucket": st.ReportBucket} {
 		match(f, v, bucketRE, "a bucket name")
+	}
+	if st.BackupBucket != "" && !bucketRE.MatchString(st.BackupBucket) {
+		bad("dependencies.object_store.backup_bucket", "is not a bucket name")
 	}
 	if st.WORMBucket != "" && !bucketRE.MatchString(st.WORMBucket) {
 		bad("dependencies.object_store.worm_bucket", "is not a bucket name")

@@ -272,12 +272,25 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 		return secretAt(NSPlatform, "fair-backup-"+dir)
 	}
 	bk, bs, be := backup("key"), backup("signing"), backup("key-escrow")
+	// The bundled PostgreSQL's backup sidecar (cmd/pgbackup, F-014 T-24)
+	// runs below the key store (design §3.6): its copies of the backup key
+	// and the signing key are Secrets in fair-data, mounted only into it.
+	bkLocs, bsLocs := []Location{bk}, []Location{bs}
+	if d.Dependencies.Postgres.Bundled {
+		bkLocs = append(bkLocs, secretAt(NSData, "pgbackup-key"))
+		bsLocs = append(bsLocs, secretAt(NSData, "pgbackup-signing"))
+	}
 	add(Group{Name: "backup-key", What: "the backup key (wraps each backup set's data keys)", Algorithm: "AES-256 key (32 random bytes)",
-		Entries: []Location{bk}, Generated: true,
+		Entries: bkLocs, Generated: true,
 		gen: func(*generator) ([]Entry, error) {
-			return []Entry{{Location: bk, Type: typeOpaque, Data: data("backup.key", secretFile())}}, nil
+			k := secretFile()
+			out := make([]Entry, len(bkLocs))
+			for i, l := range bkLocs {
+				out[i] = Entry{Location: l, Type: typeOpaque, Data: data("backup.key", k)}
+			}
+			return out, nil
 		}})
-	add(Group{Name: "backup-signing", What: "the backup manifest signing key", Algorithm: "ECDSA P-256", Entries: []Location{bs}, Generated: true,
+	add(Group{Name: "backup-signing", What: "the backup manifest signing key", Algorithm: "ECDSA P-256", Entries: bsLocs, Generated: true,
 		gen: func(*generator) ([]Entry, error) {
 			k, err := newKey()
 			if err != nil {
@@ -287,7 +300,11 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 			if err != nil {
 				return nil, err
 			}
-			return []Entry{{Location: bs, Type: typeOpaque, Data: data("backup-signing.pem", p)}}, nil
+			out := make([]Entry, len(bsLocs))
+			for i, l := range bsLocs {
+				out[i] = Entry{Location: l, Type: typeOpaque, Data: data("backup-signing.pem", p)}
+			}
+			return out, nil
 		},
 		public: publicOf("backup-signing.pem", "backup_signing_key_id", "backup_signing_public_key")})
 	add(Group{Name: "key-escrow", What: "the key-escrow key (encrypts the key store's snapshots)", Algorithm: "AES-256 key (32 random bytes)",
@@ -371,6 +388,10 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 			caOnly(NSData, "fair-db-server-ca", "the bundled PostgreSQL (CloudNativePG serverCASecret)")
 			caOnly(NSPlatform, "db-ca", "the services' connections to the bundled PostgreSQL (PGSSLROOTCERT)")
 			leaf(NSData, "cnpg-webhook-cert", LeafSpec{CommonName: "cnpg-webhook-service." + NSData + ".svc", DNSNames: svc("cnpg-webhook-service", NSData), Server: true})
+			// The backup plugin's mutual TLS with the operator (F-014 T-24):
+			// each side pins the other's certificate.
+			leaf(NSData, "pgbackup-tls", LeafSpec{CommonName: "pgbackup", DNSNames: append([]string{"pgbackup"}, svc("pgbackup", NSData)...), Server: true})
+			leaf(NSData, "pgbackup-client-tls", LeafSpec{CommonName: "cnpg-operator", URIs: []string{"spiffe://fair-data/cnpg-operator"}, Client: true})
 		}
 		if dep.NATS.Bundled {
 			leaf(NSPlatform, "nats-tls", LeafSpec{CommonName: "nats." + NSPlatform + ".svc",
@@ -428,6 +449,17 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 	if st.WORMBucket != "" {
 		buckets = append(buckets, bucket{"audit-worm", st.WORMBucket})
 	}
+	// The backup bucket (F-014 T-24): fairctl backup and the fair-backup
+	// CronJob read it from fair-platform, the bundled PostgreSQL's backup
+	// sidecar from fair-data.
+	buckets = append(buckets, bucket{"backup-store", st.BackupBucketName()})
+	locsOf := func(b bucket) []Location {
+		l := []Location{platform(NSPlatform, b.secret)}
+		if b.secret == "backup-store" && dep.Postgres.Bundled {
+			l = append(l, secretAt(NSData, b.secret))
+		}
+		return l
+	}
 	if st.Bundled {
 		root := secretAt(NSObjects, "versitygw-root")
 		add(Group{Name: "object-store-root", What: "the bundled object store's root account (given to no service)", Algorithm: "20-character access key id, 30 random bytes secret key",
@@ -436,22 +468,27 @@ func Plan(d *installer.Decisions) ([]Group, error) {
 				return []Entry{{Location: root, Type: typeOpaque, Data: data("access-key-id", accessKeyID(), "secret-access-key", secretAccessKey())}}, nil
 			}})
 		for _, b := range buckets {
-			loc := platform(NSPlatform, b.secret)
+			locs := locsOf(b)
 			add(Group{Name: "object-store-" + b.secret, What: "the bundled object store's account for bucket " + b.bucket + " (owns only that bucket)",
-				Algorithm: "20-character access key id, 30 random bytes secret key", Entries: []Location{loc}, Generated: true,
+				Algorithm: "20-character access key id, 30 random bytes secret key", Entries: locs, Generated: true,
 				gen: func(g *generator) ([]Entry, error) {
 					ca, err := g.internalCA()
 					if err != nil {
 						return nil, err
 					}
-					return []Entry{{Location: loc, Type: typeOpaque, Data: data("access-key", accessKeyID(), "secret-key", secretAccessKey(), "ca.crt", ca)}}, nil
+					ak, sk := accessKeyID(), secretAccessKey()
+					out := make([]Entry, len(locs))
+					for i, l := range locs {
+						out[i] = Entry{Location: l, Type: typeOpaque, Data: data("access-key", ak, "secret-key", sk, "ca.crt", ca)}
+					}
+					return out, nil
 				},
 				public: func([]Entry) (map[string]string, error) { return map[string]string{"bucket": b.bucket}, nil }})
 		}
 	} else {
 		var locs []Location
 		for _, b := range buckets {
-			locs = append(locs, platform(NSPlatform, b.secret))
+			locs = append(locs, locsOf(b)...)
 		}
 		add(Group{Name: "object-store-brought", What: "the brought object store's credentials (copied from the decisions' files)", Algorithm: "copied",
 			Entries: locs,

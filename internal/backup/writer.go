@@ -183,6 +183,44 @@ func (w *Writer) Add(ctx context.Context, spec ComponentSpec) (*ComponentWriter,
 	return w.open, nil
 }
 
+// SetAttributes adds attributes to a component already added, before
+// Finish (what is known only once its bytes are written: a base backup's
+// end, F-014 T-24).
+func (w *Writer) SetAttributes(name string, attrs map[string]string) error {
+	if w.done {
+		return errors.New("backup: the set is finished")
+	}
+	_, c, ok := w.m.Component(name)
+	if !ok {
+		return fmt.Errorf("backup: no component %q", name)
+	}
+	if c.Attributes == nil {
+		c.Attributes = map[string]string{}
+	}
+	for k, v := range attrs {
+		if !attrRE.MatchString(k) || len(v) > 1024 {
+			return fmt.Errorf("backup: attribute %q", k)
+		}
+		c.Attributes[k] = v
+	}
+	return nil
+}
+
+// SetObjects lists the store objects a component added holds, before
+// Finish (their digests are known only once their bytes are written:
+// F-014 T-24). Finish checks the listing against the component's size.
+func (w *Writer) SetObjects(name string, objs []StoredObject) error {
+	if w.done {
+		return errors.New("backup: the set is finished")
+	}
+	_, c, ok := w.m.Component(name)
+	if !ok {
+		return fmt.Errorf("backup: no component %q", name)
+	}
+	c.Objects = objs
+	return nil
+}
+
 // AddFrom adds a component with the bytes of r.
 func (w *Writer) AddFrom(ctx context.Context, spec ComponentSpec, r io.Reader) error {
 	cw, err := w.Add(ctx, spec)

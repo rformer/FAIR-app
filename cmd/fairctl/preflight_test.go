@@ -42,7 +42,7 @@ func chartPackage(t *testing.T) (dir, keyFile string) {
 		t.Fatal(err)
 	}
 	components := []string{"iam", "gateway", "posture", "posture-scanner", "fips-probe", "audit", "risk", "notify", "integrate",
-		"engine-gate", "engine", fleet.OpenBaoComponent, fleet.FairctlComponent, "postgres", "nats", "versitygw", "keycloak"}
+		"engine-gate", "engine", fleet.OpenBaoComponent, fleet.FairctlComponent, "pgbackup", "postgres", "nats", "versitygw", "keycloak"}
 	var imgs, mirrors []rt.Image
 	for _, c := range components {
 		imgs = append(imgs, rt.Image{Component: c, Repository: fleet.DefaultRegistry + "/fair-" + c})

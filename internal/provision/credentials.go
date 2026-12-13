@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	yaml "go.yaml.in/yaml/v3"
 
@@ -214,7 +215,7 @@ func (e *Env) dependencies(ctx context.Context) error {
 		if len(cluster) != 1 {
 			return errors.New("provision: the release's bundled PostgreSQL has no Cluster")
 		}
-		if err := e.Cluster.Apply(ctx, cluster); err != nil {
+		if err := e.applyThroughWebhook(ctx, cluster); err != nil {
 			return err
 		}
 		e.fact("postgres", "the bundled PostgreSQL's operator, webhooks and Cluster applied")
@@ -304,4 +305,24 @@ func readDecisionFile(d *installer.Decisions, p string) ([]byte, error) {
 		return nil, fmt.Errorf("provision: %s: %w", p, err)
 	}
 	return b, nil
+}
+
+// applyThroughWebhook applies objects the operator's webhooks admit. A
+// ready operator Deployment can still refuse connections for a moment while
+// its Service's endpoints catch up (seen on kind), so a refused webhook call
+// is retried until the step's timeout.
+func (e *Env) applyThroughWebhook(ctx context.Context, objs []map[string]any) error {
+	ctx, cancel := context.WithTimeout(ctx, e.timeout())
+	defer cancel()
+	for {
+		err := e.Cluster.Apply(ctx, objs)
+		if err == nil || !strings.Contains(err.Error(), "failed calling webhook") {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(e.poll()):
+		}
+	}
 }

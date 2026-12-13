@@ -106,7 +106,7 @@ jobs:
         # F-014 T-10: fairctl (the chart's hooks) and the bundled dependencies
         # (T-07) are release images too: the chart names them all.
         component: [iam, gateway, posture, posture-scanner, fips-probe, audit, risk, notify, integrate, engine-gate, engine,
-          fairctl, postgres, nats, openbao, versitygw, keycloak]
+          fairctl, pgbackup, postgres, nats, openbao, versitygw, keycloak]
     permissions:
       contents: read
       packages: write
@@ -127,6 +127,7 @@ jobs:
       digest-engine-gate: ${{ steps.push.outputs.digest-engine-gate }}
       digest-engine: ${{ steps.push.outputs.digest-engine }}
       digest-fairctl: ${{ steps.push.outputs.digest-fairctl }}
+      digest-pgbackup: ${{ steps.push.outputs.digest-pgbackup }}
       digest-postgres: ${{ steps.push.outputs.digest-postgres }}
       digest-nats: ${{ steps.push.outputs.digest-nats }}
       digest-openbao: ${{ steps.push.outputs.digest-openbao }}
@@ -170,7 +171,7 @@ jobs:
         # F-014 T-10: fairctl (the chart's hooks) and the bundled dependencies
         # (T-07) are release images too: the chart names them all.
         component: [iam, gateway, posture, posture-scanner, fips-probe, audit, risk, notify, integrate, engine-gate, engine,
-          fairctl, postgres, nats, openbao, versitygw, keycloak]
+          fairctl, pgbackup, postgres, nats, openbao, versitygw, keycloak]
     permissions:
       actions: read
       id-token: write

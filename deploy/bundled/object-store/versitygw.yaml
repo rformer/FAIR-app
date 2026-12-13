@@ -128,8 +128,9 @@ spec:
   selector: { app.kubernetes.io/name: versitygw }
   ports: [{ name: s3, port: 443, targetPort: s3 }]
 ---
-# Ingress: S3 from the audit service (audit store, WORM copy) and the risk
-# service (report store) only.
+# Ingress: S3 from the audit service (audit store, WORM copy), the risk
+# service (report store), the fair-backup CronJob and the bundled
+# PostgreSQL's backup sidecars (the backup bucket; F-014 T-24) only.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -145,10 +146,14 @@ spec:
             matchLabels: { kubernetes.io/metadata.name: fair-platform }
           podSelector:
             matchExpressions:
-              - { key: app.kubernetes.io/name, operator: In, values: [audit, risk] }
+              - { key: app.kubernetes.io/name, operator: In, values: [audit, risk, fair-backup] }
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: fair-data }
+          podSelector:
+            matchLabels: { cnpg.io/cluster: fair-db }
       ports: [{ port: 7070, protocol: TCP }]
 ---
-# The audit and risk services' egress to the store's pod port (policies
+# The audit and risk services' and the fair-backup CronJob's egress to the store's pod port (policies
 # apply after Service translation, so their 443 rule does not cover 7070).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -158,7 +163,7 @@ metadata:
 spec:
   podSelector:
     matchExpressions:
-      - { key: app.kubernetes.io/name, operator: In, values: [audit, risk] }
+      - { key: app.kubernetes.io/name, operator: In, values: [audit, risk, fair-backup] }
   policyTypes: [Egress]
   egress:
     - to:

@@ -16,8 +16,9 @@
 # The instance pods are the operator's: it sets their security context
 # (non-root, read-only root filesystem, capabilities dropped, seccomp
 # RuntimeDefault) and mounts their ServiceAccount token, which the instance
-# manager needs (hardening exception, as for the operator). Backups (WAL
-# archiving and base backups through our plugin) come with T-24.
+# manager needs (hardening exception, as for the operator). Backups: WAL
+# archiving and base backups through our plugin, pgbackup (pgbackup.yaml;
+# F-014 T-24), which injects its sidecar into the instance pods.
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -30,6 +31,9 @@ spec:
   postgresUID: 65532
   postgresGID: 65532
   primaryUpdateStrategy: unsupervised
+  plugins:
+    - name: pgbackup.fair-platform.io
+      isWALArchiver: true
   enableSuperuserAccess: true
   superuserSecret: { name: fair-db-superuser }
   certificates:

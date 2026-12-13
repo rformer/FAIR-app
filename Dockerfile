@@ -43,7 +43,7 @@ COPY profiles/packages ./profiles/packages
 COPY third_party/oscal/oscal.go third_party/oscal/MANIFEST.json ./third_party/oscal/
 COPY third_party/oscal/schemas/oscal_complete_schema.json ./third_party/oscal/schemas/
 ARG VERSION=dev
-RUN for c in iam posture posture-scanner fips-probe gateway audit risk notify integrate engine-gate fairctl; do \
+RUN for c in iam posture posture-scanner fips-probe gateway audit risk notify integrate engine-gate fairctl pgbackup; do \
       go build -ldflags "-s -w -X main.version=${VERSION}" -o /out/$c ./cmd/$c || exit 1; \
     done && \
     go build -ldflags "-s -w -X main.version=${VERSION}" -o /out/fair-audit-verify ./cmd/audit-verify
@@ -110,6 +110,14 @@ FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c
 COPY --from=build /out/fairctl /fairctl
 USER 65532:65532
 ENTRYPOINT ["/fairctl"]
+
+# The bundled PostgreSQL's backup plugin (F-014 T-24; design §3.11,
+# D-OQ2): a CloudNativePG plugin, its operator process and the sidecar it
+# injects into the PostgreSQL pods (the same image).
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS pgbackup
+COPY --from=build /out/pgbackup /pgbackup
+USER 65532:65532
+ENTRYPOINT ["/pgbackup"]
 
 # The simulation engine (F-005 T-04, ADR-013): Python 3.12 with the locked
 # dependencies (hashes required) on distroless static, with exactly the

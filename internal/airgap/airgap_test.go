@@ -39,7 +39,7 @@ const root = "../.."
 
 // components are every image the chart can run (as chartgate's tests).
 var components = []string{"iam", "gateway", "posture", "posture-scanner", "fips-probe", "audit", "risk", "notify", "integrate",
-	"engine-gate", "engine", fleet.OpenBaoComponent, fleet.FairctlComponent, "postgres", "nats", "versitygw", "keycloak"}
+	"engine-gate", "engine", fleet.OpenBaoComponent, fleet.FairctlComponent, "pgbackup", "postgres", "nats", "versitygw", "keycloak"}
 
 func put(t *testing.T, dir, name string, b []byte) {
 	t.Helper()

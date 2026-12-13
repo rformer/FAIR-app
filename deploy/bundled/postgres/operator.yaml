@@ -228,8 +228,8 @@ spec:
         - ipBlock: { cidr: REPLACE_WITH_APISERVER_CIDR }
       ports: [{ port: 9443, protocol: TCP }]
 ---
-# Egress: the API server, the instance managers' status port (TLS, 8000) and
-# DNS.
+# Egress: the API server, the instance managers' status port (TLS, 8000), the
+# backup plugin (pgbackup, 9090; F-014 T-24) and DNS.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -247,4 +247,8 @@ spec:
         - podSelector:
             matchLabels: { cnpg.io/cluster: fair-db }
       ports: [{ port: 8000, protocol: TCP }]
+    - to:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/name: pgbackup }
+      ports: [{ port: 9090, protocol: TCP }]
     - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]

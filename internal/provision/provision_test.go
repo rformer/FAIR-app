@@ -337,7 +337,7 @@ func chartDir(t *testing.T) string {
 	chartOnce.Do(func() {
 		imgs := map[string]string{}
 		for _, c := range []string{"iam", "gateway", "posture", "posture-scanner", "fips-probe", "audit", "risk", "notify", "integrate",
-			"engine-gate", "engine", fleet.OpenBaoComponent, fleet.FairctlComponent, "postgres", "nats", "versitygw", "keycloak"} {
+			"engine-gate", "engine", fleet.OpenBaoComponent, fleet.FairctlComponent, "pgbackup", "postgres", "nats", "versitygw", "keycloak"} {
 			imgs[c] = fleet.DefaultRegistry + "/fair-" + c + "@sha256:" + strings.Repeat("1", 64)
 		}
 		tp, err := fleet.LoadThirdParty(filepath.Join(root, "deploy/third-party-images.json"))
@@ -519,12 +519,12 @@ func TestProvisionBundled(t *testing.T) {
 	if err := e.Provision(ctx); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]bool{"fair-audit": true, "fair-reports": false, "fair-audit-worm": true}
+	want := map[string]bool{"fair-audit": true, "fair-reports": false, "fair-audit-worm": true, "fair-backup": false}
 	if !maps.Equal(st.buckets, want) {
 		t.Errorf("buckets %v", st.buckets)
 	}
 	for b := range want {
-		secret := map[string]string{"fair-audit": "audit-store", "fair-reports": "report-store", "fair-audit-worm": "audit-worm"}[b]
+		secret := map[string]string{"fair-audit": "audit-store", "fair-reports": "report-store", "fair-audit-worm": "audit-worm", "fair-backup": "backup-store"}[b]
 		acct, _ := e.entry(ctx, credentials.NSPlatform, secret)
 		if st.owners[b] != string(acct["access-key"]) || st.users[st.owners[b]] != string(acct["secret-key"]) {
 			t.Errorf("%s is not owned by its own account", b)

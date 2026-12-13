@@ -396,6 +396,9 @@ func (s *Store) SetLegalHold(ctx context.Context, v Version, on bool) error {
 func (s *Store) LegalHold(ctx context.Context, v Version) (bool, error) {
 	st, err := s.c.GetObjectLegalHold(ctx, s.bucket, v.Key, minio.GetObjectLegalHoldOptions{VersionID: v.VersionID})
 	if err != nil {
+		if noLockConfiguration(err) {
+			return false, nil
+		}
 		return false, fmt.Errorf("objstore: legal hold %s: %w", v.Key, err)
 	}
 	return st != nil && *st == minio.LegalHoldEnabled, nil
@@ -405,8 +408,7 @@ func (s *Store) LegalHold(ctx context.Context, v Version) (bool, error) {
 func (s *Store) RetainedUntil(ctx context.Context, v Version) (time.Time, error) {
 	mode, until, err := s.c.GetObjectRetention(ctx, s.bucket, v.Key, v.VersionID)
 	if err != nil {
-		var resp minio.ErrorResponse
-		if errors.As(err, &resp) && resp.Code == "NoSuchObjectLockConfiguration" {
+		if noLockConfiguration(err) {
 			return time.Time{}, nil
 		}
 		return time.Time{}, fmt.Errorf("objstore: retention %s: %w", v.Key, err)
@@ -418,6 +420,20 @@ func (s *Store) RetainedUntil(ctx context.Context, v Version) (time.Time, error)
 		return time.Time{}, fmt.Errorf("objstore: %s is retained in %s mode, not compliance", v.Key, *mode)
 	}
 	return until.UTC(), nil
+}
+
+// noLockConfiguration reports an error that only says the bucket has no
+// Object Lock (a versioned, not write-once, bucket such as the report
+// store): its versions are neither retained nor held. S3 answers
+// NoSuchObjectLockConfiguration or InvalidRequest "Bucket is missing
+// Object Lock Configuration" (versitygw, AWS).
+func noLockConfiguration(err error) bool {
+	var resp minio.ErrorResponse
+	if !errors.As(err, &resp) {
+		return false
+	}
+	return resp.Code == "NoSuchObjectLockConfiguration" ||
+		resp.Code == "InvalidRequest" && strings.Contains(resp.Message, "Object Lock Configuration")
 }
 
 // Object is one listed version.

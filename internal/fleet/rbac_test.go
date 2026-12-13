@@ -37,6 +37,8 @@ func TestReleaseRBAC(t *testing.T) {
 		"RoleBinding/fair-data/cnpg-manager":                 "postgres.bundled",
 		"ClusterRole//fair-cnpg-manager-read":                "postgres.bundled",
 		"ClusterRoleBinding//fair-cnpg-manager-read":         "postgres.bundled",
+		"Role/fair-data/fair-backup":                         "postgres.bundled",
+		"RoleBinding/fair-data/fair-backup":                  "postgres.bundled",
 	}
 	if len(got) != len(want) {
 		t.Errorf("%d entries, want %d: %v", len(got), len(want), es)
