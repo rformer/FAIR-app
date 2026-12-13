@@ -24,6 +24,7 @@ variable "required_checks" {
     "admission-e2e",
     "helm-hook",
     "install-kind",
+    "install-matrix-pr",
     "engine",
     "proto",
     "release-verify",

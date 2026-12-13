@@ -39,7 +39,6 @@ import (
 	"github.com/rformer/fair-app/internal/fleet"
 	"github.com/rformer/fair-app/internal/installer"
 	"github.com/rformer/fair-app/internal/installrun"
-	"github.com/rformer/fair-app/internal/license"
 	"github.com/rformer/fair-app/internal/preflight"
 	provisionpkg "github.com/rformer/fair-app/internal/provision"
 	"github.com/rformer/fair-app/internal/releasemanifest"
@@ -93,6 +92,11 @@ type kindEnv struct {
 	kubeconfig string
 	regHost    string // the registry from this machine (127.0.0.1:<port>)
 	regKind    string // the registry from kind's nodes (<ip>:5000)
+	// F-014 T-33: the install matrix's parameters (matrix_test.go).
+	p       installParams
+	network string        // the docker network of the registry, crane and brought dependencies
+	brought *broughtDeps  // the brought dependencies, when p.Deps is brought
+	timings installTiming // the steps' durations against the NFRs
 }
 
 func (k *kindEnv) cmd(timeout time.Duration, name string, args ...string) (string, error) {
@@ -125,7 +129,18 @@ func TestInstallKind(t *testing.T) {
 	if os.Getenv("FAIR_TEST_INSTALL_KIND") != "1" {
 		t.Skip("FAIR_TEST_INSTALL_KIND=1 runs the end-to-end install on kind (needs docker and kind)")
 	}
-	for _, tool := range []string{"docker", "kind"} {
+	installKind(t, paramsFromEnv(t))
+}
+
+// installKind is TestInstallKind's body for one leg of the install matrix
+// (F-014 T-33: Kubernetes minor, bundled or brought dependencies,
+// connected or no egress, kind or an existing cluster).
+func installKind(t *testing.T, p installParams) *installResult {
+	tools := []string{"docker"}
+	if p.Cluster == clusterKind {
+		tools = append(tools, "kind")
+	}
+	for _, tool := range tools {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Fatalf("%s is required: %v", tool, err)
 		}
@@ -137,7 +152,20 @@ func TestInstallKind(t *testing.T) {
 	suffix := make([]byte, 4)
 	_, _ = rand.Read(suffix)
 	tmp := t.TempDir()
-	k := &kindEnv{t: t, root: root, tmp: tmp, name: "fair-install-" + hex.EncodeToString(suffix), kubeconfig: filepath.Join(tmp, "kubeconfig")}
+	k := &kindEnv{t: t, root: root, tmp: tmp, name: "fair-install-" + hex.EncodeToString(suffix), kubeconfig: filepath.Join(tmp, "kubeconfig"),
+		p: p, network: "kind"}
+	if p.Cluster == clusterExisting {
+		// An existing cluster (RKE2, MicroShift: scripts/install-cluster.sh)
+		// is the matrix's, never the user's: its kubeconfig is copied here.
+		b, err := os.ReadFile(p.Kubeconfig) // #nosec G304 -- the matrix's cluster
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(k.kubeconfig, b, 0o600); err != nil { // #nosec G703 -- the test's own temporary directory
+			t.Fatal(err)
+		}
+		k.network = "bridge"
+	}
 	// Nothing in this process may fall back to the user's kubeconfig.
 	t.Setenv("KUBECONFIG", k.kubeconfig)
 	start := time.Now()
@@ -149,25 +177,39 @@ func TestInstallKind(t *testing.T) {
 			t.Logf("kept: kind cluster %s (kubeconfig %s), registry %s", k.name, k.kubeconfig, reg)
 			return
 		}
-		_, _ = k.cmd(5*time.Minute, "kind", "delete", "cluster", "--name", k.name, "--kubeconfig", k.kubeconfig)
+		if p.Cluster == clusterKind {
+			_, _ = k.cmd(5*time.Minute, "kind", "delete", "cluster", "--name", k.name, "--kubeconfig", k.kubeconfig)
+		}
 		_, _ = k.cmd(time.Minute, "docker", "rm", "-f", reg)
 	})
-	cfg := filepath.Join(tmp, "kind.yaml")
-	if err := os.WriteFile(cfg, []byte("kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\ncontainerdConfigPatches:\n  - |-\n    [plugins.\"io.containerd.grpc.v1.cri\".registry]\n      config_path = \"/etc/containerd/certs.d\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	k.must(10*time.Minute, "kind", "create", "cluster", "--name", k.name, "--image", kindNodeImage, "--config", cfg, "--kubeconfig", k.kubeconfig, "--wait", "180s")
-	k.must(5*time.Minute, "docker", "run", "-d", "--name", reg, "--network", "kind", "-p", "127.0.0.1::5000", "--restart=no", kindRegistryImage)
-	hostPort := k.must(time.Minute, "docker", "port", reg, "5000/tcp")
-	if i := strings.Index(hostPort, "\n"); i > 0 {
-		hostPort = hostPort[:i]
-	}
-	_, port, _ := net.SplitHostPort(strings.TrimSpace(hostPort))
-	k.regHost = "127.0.0.1:" + port
-	ip := k.must(time.Minute, "docker", "inspect", "-f", `{{(index .NetworkSettings.Networks "kind").IPAddress}}`, reg)
-	k.regKind = ip + ":5000"
-	for _, n := range strings.Fields(k.must(time.Minute, "kind", "get", "nodes", "--name", k.name)) {
-		k.must(time.Minute, "docker", "exec", n, "sh", "-c", fmt.Sprintf(`mkdir -p /etc/containerd/certs.d/%[1]s && printf '[host."http://%[1]s"]\n  capabilities = ["pull", "resolve"]\n' > /etc/containerd/certs.d/%[1]s/hosts.toml`, k.regKind))
+	if p.Cluster == clusterKind {
+		cfg := filepath.Join(tmp, "kind.yaml")
+		if err := os.WriteFile(cfg, []byte("kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\ncontainerdConfigPatches:\n  - |-\n    [plugins.\"io.containerd.grpc.v1.cri\".registry]\n      config_path = \"/etc/containerd/certs.d\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		k.must(10*time.Minute, "kind", "create", "cluster", "--name", k.name, "--image", p.NodeImage, "--config", cfg, "--kubeconfig", k.kubeconfig, "--wait", "180s")
+		k.must(5*time.Minute, "docker", "run", "-d", "--name", reg, "--network", "kind", "-p", "127.0.0.1::5000", "--restart=no", kindRegistryImage)
+		hostPort := k.must(time.Minute, "docker", "port", reg, "5000/tcp")
+		if i := strings.Index(hostPort, "\n"); i > 0 {
+			hostPort = hostPort[:i]
+		}
+		_, port, _ := net.SplitHostPort(strings.TrimSpace(hostPort))
+		k.regHost = "127.0.0.1:" + port
+		ip := k.must(time.Minute, "docker", "inspect", "-f", `{{(index .NetworkSettings.Networks "kind").IPAddress}}`, reg)
+		k.regKind = ip + ":5000"
+		for _, n := range strings.Fields(k.must(time.Minute, "kind", "get", "nodes", "--name", k.name)) {
+			k.must(time.Minute, "docker", "exec", n, "sh", "-c", fmt.Sprintf(`mkdir -p /etc/containerd/certs.d/%[1]s && printf '[host."http://%[1]s"]\n  capabilities = ["pull", "resolve"]\n' > /etc/containerd/certs.d/%[1]s/hosts.toml`, k.regKind))
+		}
+	} else {
+		// The registry the cluster's nodes reach at p.Registry (host:port,
+		// trusted over HTTP by scripts/install-cluster.sh); published on
+		// that port of every address of this host.
+		_, port, err := net.SplitHostPort(p.Registry)
+		if err != nil {
+			t.Fatalf("FAIR_INSTALL_REGISTRY %q: %v", p.Registry, err)
+		}
+		k.must(5*time.Minute, "docker", "run", "-d", "--name", reg, "-p", port+":5000", "--restart=no", kindRegistryImage)
+		k.regHost, k.regKind = "127.0.0.1:"+port, p.Registry
 	}
 	k.step("cluster "+k.name+" and registry "+k.regKind, start)
 
@@ -177,12 +219,25 @@ func TestInstallKind(t *testing.T) {
 	pkg, keyFile := k.release(digests)
 	k.step("release package signed", start)
 
+	// --- brought dependencies and the egress block (F-014 T-33) ---------------
+	if p.Deps == depsBrought {
+		k.brought = k.startBrought()
+		k.step("brought dependencies", start)
+	}
+	if p.Network == networkNoEgress {
+		k.blockEgress()
+		k.step("egress blocked", start)
+	}
+
 	// --- decisions -------------------------------------------------------------
 	cust := filepath.Join(tmp, "custodians")
 	if err := os.Mkdir(cust, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	node := k.must(time.Minute, "docker", "inspect", "-f", `{{(index .NetworkSettings.Networks "kind").IPAddress}}`, k.name+"-control-plane")
+	node := p.APIServerCIDR
+	if p.Cluster == clusterKind {
+		node = k.must(time.Minute, "docker", "inspect", "-f", `{{(index .NetworkSettings.Networks "kind").IPAddress}}`, k.name+"-control-plane") + "/32"
+	}
 	dec := filepath.Join(tmp, "install", "decisions.yaml")
 	if err := os.MkdirAll(filepath.Dir(dec), 0o700); err != nil {
 		t.Fatal(err)
@@ -199,15 +254,11 @@ func TestInstallKind(t *testing.T) {
 		}
 		doc := `format: fair.install-decisions.v1
 operator: Kind Test
-mode: self-hosted
+mode: ` + k.mode() + `
 profile: enterprise-baseline
 currency: USD
 license_file: licence/fair-license.json
-idp:
-  kind: keycloak
-  name: Bundled Keycloak
-  domains: [example.com]
-admin:
+` + k.idpDecisions(filepath.Dir(dec)) + `admin:
   email: admin@example.com
   subject: kind-admin
 scanner:
@@ -219,8 +270,8 @@ attestations:
   secrets_encryption:
     reason: kind test cluster; attested for the end-to-end install test only
   storage_encryption:
-    - class: standard
-      reason: kind's local-path class, attested for the end-to-end install test only
+    - class: ` + p.StorageClass + `
+      reason: the test cluster's local volume class, attested for the end-to-end install test only
 break_glass:
   enabled: false
 ` + ov.String() + `sizes:
@@ -229,32 +280,9 @@ hosts:
   platform: fair.kind.test
   keycloak: id.kind.test
   ingress_cidr: 172.16.0.0/12
-  api_server_cidr: ` + node + `/32
-registry: ` + k.regKind + `/fair
-key_store:
-  kind: openbao
-tls:
-  issuer: installation-ca
-dependencies:
-  postgres:
-    bundled: true
-  nats:
-    bundled: true
-  object_store:
-    bundled: true
-    audit_bucket: fair-audit
-    report_bucket: fair-reports
-    worm_bucket: fair-audit-worm
-  keycloak:
-    bundled: true
-  openbao:
-    bundled: true
-    unseal:
-      shamir:
-        shares: 3
-        threshold: 2
-        custodians: [../custodians/share-1, ../custodians/share-2, ../custodians/share-3]
-  collector:
+  api_server_cidr: ` + node + `
+` + k.internalCIDRs() + `registry: ` + k.regKind + `/fair
+` + k.dependencyDecisions() + `  collector:
     bundled: true
 `
 		if err := os.WriteFile(dec, []byte(doc), 0o600); err != nil {
@@ -262,7 +290,7 @@ dependencies:
 		}
 	}
 	writeDecisions(nil)
-	writeTestLicense(t, filepath.Dir(dec), license.ModeSelfHosted) // F-014 T-21
+	writeTestLicense(t, filepath.Dir(dec), k.mode()) // F-014 T-21
 	vars := map[string]string{"KUBECONFIG": k.kubeconfig}
 	var outputs []string
 	keep := func(r result) result { outputs = append(outputs, r.stdout, r.stderr); return r }
@@ -272,7 +300,9 @@ dependencies:
 	}
 	// Preflight: each finding kind cannot meet becomes an override; a
 	// hard-floor finding fails the test.
+	began := time.Now()
 	r := keep(fairctl(t, vars, "preflight", "-decisions", dec, "-package", pkg, "-key", keyFile, "-kubeconfig", k.kubeconfig, "-output", "json"))
+	k.timings.Preflight = time.Since(began)
 	var pre preflightOutput
 	if err := json.Unmarshal([]byte(r.stdout), &pre); err != nil || pre.Report == nil {
 		t.Fatalf("preflight: %d %v\n%s\n%s", r.code, err, r.stdout, r.stderr)
@@ -302,8 +332,11 @@ dependencies:
 
 	// --- install -----------------------------------------------------------------
 	logFile := filepath.Join(tmp, "install", installer.LogFile)
+	began = time.Now()
 	r = keep(fairctl(t, vars, "install", "-decisions", dec, "-package", pkg, "-key", keyFile, "-kubeconfig", k.kubeconfig, "-log", logFile))
+	k.timings.Install = time.Since(began)
 	k.step("fairctl install", start)
+	k.recordTimings()
 	t.Logf("install output:\n%s\n%s", r.stdout, r.stderr)
 	if r.code != 0 {
 		k.diagnose()
@@ -369,7 +402,7 @@ dependencies:
 	}
 
 	// The database: state open, every decision recorded and audited.
-	db := k.superuser(ctx, kube)
+	db := k.adminConn(ctx, kube)
 	defer func() { _ = db.Close(context.WithoutCancel(ctx)) }()
 	var state string
 	if err := db.QueryRow(ctx, "SELECT install.state()").Scan(&state); err != nil || state != "open" {
@@ -410,56 +443,60 @@ dependencies:
 	// Every workload ready; OpenBao's three servers unsealed (ready).
 	k.ready(ctx, cs)
 
-	// The shares are only in the custodian files (0600), and a later run
-	// generates its token from them.
-	var shares []string
-	for i := range 3 {
-		p := filepath.Join(cust, fmt.Sprintf("share-%d", i+1))
-		fi, err := os.Stat(p)
-		if err != nil {
-			t.Fatalf("custodian file %d: %v", i+1, err)
-		}
-		if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
-			t.Errorf("custodian file %d: mode %04o", i+1, fi.Mode().Perm())
-		}
-		b, _ := os.ReadFile(p) // #nosec G304 -- the test's custodian file
-		shares = append(shares, strings.TrimSpace(string(b)))
-	}
 	objs, err := preflight.RenderChart(filepath.Join(pkg, "chart", chartgate.ChartFile(kindRelease)), installer.ChartValues(d), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pe := &provisionpkg.Env{Decisions: d, Cluster: kube, Release: objs}
-	if err := pe.BundledOpenBaoReady(ctx); err != nil {
-		t.Fatalf("a later run's OpenBao: %v", err)
-	}
-	defer func() { _ = pe.Close(context.WithoutCancel(ctx)) }()
-	plan, err := credentials.Plan(d)
-	if err != nil {
-		t.Fatal(err)
-	}
+	var shares []string
 	kv := map[string]map[string]string{}
-	for _, g := range plan {
-		for _, l := range g.Entries {
-			if l.Store != credentials.StoreOpenBao {
-				continue
+	// The bundled OpenBao (bundled legs; the brought legs keep their keys in
+	// Kubernetes Secrets): the shares are only in the custodian files (0600),
+	// and a later run generates its token from them.
+	if p.Deps == depsBundled {
+		for i := range 3 {
+			f := filepath.Join(cust, fmt.Sprintf("share-%d", i+1))
+			fi, err := os.Stat(f)
+			if err != nil {
+				t.Fatalf("custodian file %d: %v", i+1, err)
 			}
-			v, ok, err := pe.KV.GetKV(ctx, l.Path)
-			if err != nil || !ok {
-				t.Errorf("OpenBao entry %s: %v %v", l.Path, ok, err)
-				continue
+			if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+				t.Errorf("custodian file %d: mode %04o", i+1, fi.Mode().Perm())
 			}
-			kv[l.Path] = v
+			b, _ := os.ReadFile(f) // #nosec G304 -- the test's custodian file
+			shares = append(shares, strings.TrimSpace(string(b)))
 		}
-	}
-	if _, ok := kv[credentials.PlatformPath("iam-db-migrator")]; !ok {
-		t.Error("the migrator's password is not in the bundled OpenBao")
+		pe := &provisionpkg.Env{Decisions: d, Cluster: kube, Release: objs}
+		if err := pe.BundledOpenBaoReady(ctx); err != nil {
+			t.Fatalf("a later run's OpenBao: %v", err)
+		}
+		defer func() { _ = pe.Close(context.WithoutCancel(ctx)) }()
+		plan, err := credentials.Plan(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range plan {
+			for _, l := range g.Entries {
+				if l.Store != credentials.StoreOpenBao {
+					continue
+				}
+				v, ok, err := pe.KV.GetKV(ctx, l.Path)
+				if err != nil || !ok {
+					t.Errorf("OpenBao entry %s: %v %v", l.Path, ok, err)
+					continue
+				}
+				kv[l.Path] = v
+			}
+		}
+		if _, ok := kv[credentials.PlatformPath("iam-db-migrator")]; !ok {
+			t.Error("the migrator's password is not in the bundled OpenBao")
+		}
 	}
 	k.step("checks", start)
 
 	// --- the kind leg of TestSTRIDEF014NoSecrets -----------------------------------------
 	k.noSecrets(ctx, cs, d, kv, shares, outputs, logFile)
 	k.step("no-secrets scan", start)
+	return &installResult{Preflight: pre.Report, Kube: kube, Release: objs, Decisions: d}
 }
 
 // images builds every component, pushes it and the mirrored third-party
@@ -478,7 +515,7 @@ func (k *kindEnv) images() map[string]string {
 		tag := "fair-kind-" + c + ":kind"
 		k.must(60*time.Minute, "docker", "build", "-q", "--provenance=false", "--sbom=false", "--target", c, "-t", tag, ".")
 		k.must(10*time.Minute, "docker", "save", "-o", filepath.Join(work, c+".tar"), tag)
-		k.must(20*time.Minute, "docker", "run", "--rm", "--network", "kind", "-v", work+":/work", kindCraneImage,
+		k.must(20*time.Minute, "docker", "run", "--rm", "--network", k.network, "-v", work+":/work", kindCraneImage,
 			"push", "--insecure", "/work/"+c+".tar", k.regKind+"/fair/fair-"+c+":kind")
 		_ = os.Remove(filepath.Join(work, c+".tar"))
 		out[c] = k.digest("fair/fair-"+c, "kind")
@@ -488,7 +525,7 @@ func (k *kindEnv) images() map[string]string {
 		t.Fatal(err)
 	}
 	for _, m := range l.Images {
-		k.must(20*time.Minute, "docker", "run", "--rm", "--network", "kind", kindCraneImage, "copy", "--insecure", m.Image, k.regKind+"/fair/mirror/"+m.Name+":kind")
+		k.must(20*time.Minute, "docker", "run", "--rm", "--network", k.network, kindCraneImage, "copy", "--insecure", m.Image, k.regKind+"/fair/mirror/"+m.Name+":kind")
 		if got := k.digest("fair/mirror/"+m.Name, "kind"); got != m.Digest() {
 			t.Fatalf("mirror %s: digest %s, the list names %s", m.Name, got, m.Digest())
 		}
@@ -758,6 +795,9 @@ func (k *kindEnv) ready(ctx context.Context, cs kubernetes.Interface) {
 				t.Errorf("StatefulSet %s/%s: %d of %d ready", ns, s.Name, s.Status.ReadyReplicas, want)
 			}
 		}
+	}
+	if k.p.Deps != depsBundled {
+		return // the brought legs keep their keys in Kubernetes Secrets
 	}
 	if ss, err := cs.AppsV1().StatefulSets("openbao").Get(ctx, "openbao", metav1.GetOptions{}); err != nil || ss.Status.ReadyReplicas != 3 {
 		t.Errorf("OpenBao: not every server unsealed (%v)", err)

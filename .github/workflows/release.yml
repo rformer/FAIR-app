@@ -22,6 +22,7 @@
 #                 every option combination gated (F-014 T-09)
 #   bench         the benchmark gate (bench.yml)
 #   upgrade       the upgrade test from earlier releases (upgrade.yml, AC-13)
+#   install-matrix  the install matrix (install-matrix.yml, F-014 T-33)
 #   notes         releasegen notes since the previous release
 #   sign          the release key: images, attestations, the fleet artifact,
 #                 the mirrored third-party images, the chart, profile
@@ -413,6 +414,12 @@ jobs:
     with:
       engine: true
 
+  # F-014 T-33 (design §3.17): every leg of the install matrix installs this
+  # release's sources before it is signed.
+  install-matrix:
+    needs: [plan]
+    uses: ./.github/workflows/install-matrix.yml
+
   notes:
     needs: [plan]
     runs-on: ubuntu-latest
@@ -459,7 +466,7 @@ jobs:
           path: window/
 
   sign:
-    needs: [plan, reproducible, provenance, manifest, chart, release-checklist, bench, upgrade, notes]
+    needs: [plan, reproducible, provenance, manifest, chart, release-checklist, bench, upgrade, install-matrix, notes]
     permissions:
       contents: read
       id-token: write

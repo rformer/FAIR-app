@@ -34,6 +34,7 @@ import (
 // gateInputs are the flags.
 type gateInputs struct {
 	chart, pkg, key, layout, bundled, manifest string
+	release, installRuns                       string // F-014 T-33
 }
 
 // chartRows are the four rows of one chart's gate.

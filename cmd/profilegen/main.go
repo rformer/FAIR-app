@@ -13,6 +13,8 @@
 //	    [-chart DIR|TGZ] [-package DIR|TAR -key FILE] [-bundled DIR]
 //	                                       F-014 T-09: the chart in every option combination
 //	                                       and the air-gap package (see chart.go)
+//	    [-release V] [-install-runs DIR]   F-014 T-33: a .0 release needs a passed recorded
+//	                                       run of every recorded distribution
 //
 // Signing keys are read from files (a mounted secret), never from flags or
 // environment values.
@@ -20,6 +22,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -29,6 +32,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rformer/fair-app/internal/installruns"
 	"github.com/rformer/fair-app/internal/pentest"
 	"github.com/rformer/fair-app/internal/profilegen"
 	"github.com/rformer/fair-app/internal/profilepkg"
@@ -77,6 +81,8 @@ func main() {
 		fs.StringVar(&g.key, "key", "", "the pinned release public key (PEM), for -package")
 		fs.StringVar(&g.layout, "layout", "", "the package's OCI image layout, relative to it (\"\": images/<component>/)")
 		fs.StringVar(&g.bundled, "bundled", "deploy/bundled", "the bundled dependencies (what fairctl applies at cluster scope for each)")
+		fs.StringVar(&g.release, "release", "", "the release (default: the -manifest's), for the recorded install runs (F-014 T-33)")
+		fs.StringVar(&g.installRuns, "install-runs", "docs/operations/install-runs", "the recorded install runs (F-014 T-33)")
 		_ = fs.Parse(os.Args[2:])
 		g.manifest = *manifest
 		err = releaseCheck(*online, *report, *manifest, g)
@@ -218,6 +224,8 @@ func releaseCheck(online bool, reportFile, manifestFile string, g gateInputs) er
 	r.Checks = append(r.Checks, complianceChecks(".")...)
 	// F-014 T-09 (AC-02, AC-03): the chart and the air-gap package.
 	r.Checks = append(r.Checks, chartChecks(ctx, g)...)
+	// F-014 T-33 (AC-06): a .0 release has its recorded install runs.
+	r.Checks = append(r.Checks, installRunsCheck(g))
 	md := r.Markdown()
 	fmt.Print(md)
 	if reportFile != "" {
@@ -229,6 +237,34 @@ func releaseCheck(online bool, reportFile, manifestFile string, g gateInputs) er
 		return errors.New("release checklist failed")
 	}
 	return nil
+}
+
+// installRunsCheck is the recorded install runs' row: the release from
+// -release or the manifest; skipped when neither names one.
+func installRunsCheck(g gateInputs) profilegen.Check {
+	const name = "A .0 release has its recorded install runs"
+	release := g.release
+	if release == "" && g.manifest != "" {
+		b, err := os.ReadFile(g.manifest) // #nosec G304 -- operator-named file
+		if err != nil {
+			return profilegen.Check{Name: name, Detail: err.Error()}
+		}
+		var m struct {
+			Release string `json:"release"`
+		}
+		if err := json.Unmarshal(b, &m); err != nil {
+			return profilegen.Check{Name: name, Detail: "the manifest: " + err.Error()}
+		}
+		release = m.Release
+	}
+	if release == "" {
+		return profilegen.Check{Name: name, OK: true, Detail: "skipped (no -release or -manifest)"}
+	}
+	detail, err := installruns.ReleaseCheck(g.installRuns, "deploy/platforms.json", release)
+	if err != nil {
+		detail = err.Error()
+	}
+	return profilegen.Check{Name: name, OK: err == nil, Detail: detail}
 }
 
 func readDir(dir string) (map[string][]byte, error) {
