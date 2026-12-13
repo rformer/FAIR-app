@@ -113,6 +113,7 @@ func ChartValues(d *Decisions) map[string]any {
 	set("keycloak.bundled", dep.Keycloak.Bundled)
 	set("openbao.bundled", dep.OpenBao.Bundled)
 	set("collector.bundled", dep.Collector.Bundled)
+	set("platform.openshift", d.OpenShift)
 	if dep.Keycloak.Bundled {
 		set("keycloak.host", d.Hosts.Keycloak)
 	}

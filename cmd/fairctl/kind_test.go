@@ -282,6 +282,7 @@ hosts:
   ingress_cidr: 172.16.0.0/12
   api_server_cidr: ` + node + `
 ` + k.internalCIDRs() + `registry: ` + k.regKind + `/fair
+openshift: ` + strconv.FormatBool(p.Distribution == "openshift") + `
 ` + k.dependencyDecisions() + `  collector:
     bundled: true
 `

@@ -30,7 +30,13 @@ package fleet
 //     ranges only; design §3.7, decided 2026-11-28);
 //   - iam's egress to a brought identity provider (IDPEgressPolicy's rules,
 //     from network.idpCIDRs and network.idpPorts: IPv4 ranges /8 to /32 and
-//     ports; none by default; F-014 T-18d).
+//     ports; none by default; F-014 T-18d);
+//   - OpenShift (platform.openshift, F-014 T-33b; design §3.17, D-OQ7):
+//     every security context that names a user or group ID (runAsUser,
+//     runAsGroup, fsGroup) twice, as the reference has it and without
+//     those three fields, which restricted-v2 assigns from the namespace's
+//     range (OpenShiftAssigned); every other hardening setting is the same
+//     in both.
 //
 // values.schema.json is closed (additionalProperties: false everywhere) and
 // every value is a pattern-checked string, an enum, a bounded integer or a
@@ -255,7 +261,16 @@ var staticValues = []chartValue{
 	{"network.internalCIDRs", kindNetworks, "The installation's internal networks (private IPv4 ranges): in mode air-gapped the only destinations of notify's and integrate's egress beyond the cluster; required there.", []any{}},
 	{"network.idpCIDRs", kindCIDRs, "A brought identity provider's addresses (IPv4 ranges /8 to /32): iam's only egress to it (OIDC discovery, keys, tokens). None: iam reaches no IdP outside the cluster.", []any{}},
 	{"network.idpPorts", kindPorts, "The identity provider's TCP ports for network.idpCIDRs.", []any{"443"}},
+	{"platform.openshift", kindSwitch, "OpenShift, OKD or MicroShift: leave runAsUser, runAsGroup and fsGroup to the restricted-v2 SCC (user IDs from the namespace's range); every other hardening setting stays.", false},
 }
+
+// OpenShiftAssigned are the security context fields platform.openshift
+// leaves to the SCC: restricted-v2 assigns the user and the fsGroup from
+// the namespace's range and refuses any other value.
+var OpenShiftAssigned = []string{"runAsUser", "runAsGroup", "fsGroup"}
+
+// openShiftCond is platform.openshift's condition.
+const openShiftCond = ".Values.platform.openshift"
 
 // chartValues are the static values and a switch per bundled dependency.
 func chartValues() []chartValue {
@@ -991,6 +1006,14 @@ func (t *templater) walk(n *yaml.Node, kind, name string, path []string) error {
 				*v = yaml.Node{Kind: yaml.ScalarNode}
 				setToken(v, t.token(idpEgressRules, "network.idpCIDRs", "network.idpPorts"))
 				continue
+			case k == "securityContext" && v.Kind == yaml.MappingNode && namesIDs(v):
+				expr, err := openShiftContext(v)
+				if err != nil {
+					return fmt.Errorf("%s: %w", strings.Join(p, "."), err)
+				}
+				*v = yaml.Node{Kind: yaml.ScalarNode}
+				setToken(v, t.token(expr))
+				continue
 			case kind == "Cluster" && slices.Equal(p, []string{"spec", "storage", "size"}):
 				setToken(v, t.token(databaseSizeExpr, "audit.storageQuota"))
 				continue
@@ -1052,6 +1075,45 @@ func literal(n *yaml.Node, path []string) error {
 		}
 	}
 	return nil
+}
+
+// namesIDs: a security context naming a user or group ID.
+func namesIDs(sc *yaml.Node) bool {
+	for _, f := range OpenShiftAssigned {
+		if mapGet(sc, f) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// openShiftContext is a security context's template: without
+// OpenShiftAssigned under platform.openshift, as the reference has it
+// otherwise. Both are JSON (a YAML flow mapping) of the same literal
+// fields: a security context holds no placeholder.
+func openShiftContext(sc *yaml.Node) (string, error) {
+	if err := literal(sc, nil); err != nil {
+		return "", err
+	}
+	var full map[string]any
+	if err := sc.Decode(&full); err != nil {
+		return "", err
+	}
+	fb, err := json.Marshal(full)
+	if err != nil {
+		return "", err
+	}
+	for _, f := range OpenShiftAssigned {
+		delete(full, f)
+	}
+	ob, err := json.Marshal(full)
+	if err != nil {
+		return "", err
+	}
+	if s := string(fb); strings.Contains(s, "${") || strings.Contains(s, "{{") {
+		return "", fmt.Errorf("security context %s is not literal", s)
+	}
+	return "{{ if " + openShiftCond + " }}" + string(ob) + "{{ else }}" + string(fb) + "{{ end }}", nil
 }
 
 // env templates an environment variable: one of ChartEnv by its name, an

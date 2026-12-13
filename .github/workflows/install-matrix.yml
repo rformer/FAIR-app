@@ -18,9 +18,9 @@
 #               egress (scripts/install-cluster.sh)
 #   microshift  MicroShift (OKD payload, restricted-v2 SCC) in a privileged
 #               bootc container on the larger runner (vars.FAIR_LARGE_RUNNER,
-#               D-OQ7), bundled; runs only while vars.FAIR_INSTALL_MICROSHIFT
-#               is 'true': the chart has no OpenShift option yet (its pods
-#               set fixed user IDs, which restricted-v2 refuses)
+#               D-OQ7), bundled, with the decisions' openshift (the chart's
+#               platform.openshift: user and group IDs from the SCC, F-014
+#               T-33b); vars.FAIR_INSTALL_MICROSHIFT 'false' skips it
 #
 # Upgrade, backup and restore join each leg with fairctl upgrade, backup and
 # restore (T-24, T-26, T-28). OKD or OpenShift Local, EKS, AKS and GKE are
@@ -130,7 +130,7 @@ jobs:
           if-no-files-found: ignore
 
   microshift:
-    if: vars.FAIR_INSTALL_MICROSHIFT == 'true'
+    if: vars.FAIR_INSTALL_MICROSHIFT != 'false'
     runs-on: ${{ vars.FAIR_LARGE_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 180
     steps:

@@ -45,6 +45,10 @@ type Decisions struct {
 	Sizes        Sizes        `yaml:"sizes"`
 	Hosts        Hosts        `yaml:"hosts"`
 	Registry     string       `yaml:"registry"` // the private registry the images were loaded into (chart global.registry)
+	// OpenShift: the cluster is OpenShift, OKD or MicroShift (chart
+	// platform.openshift, F-014 T-33b): the restricted-v2 SCC assigns the
+	// pods' user and group IDs.
+	OpenShift    bool         `yaml:"openshift"`
 	KeyStore     KeyStore     `yaml:"key_store"`
 	TLS          TLS          `yaml:"tls"`
 	Dependencies Dependencies `yaml:"dependencies"`

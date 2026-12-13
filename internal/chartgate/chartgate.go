@@ -457,28 +457,50 @@ func readResidue(files map[string][]string) (map[string][]map[string]any, error)
 
 // run renders one combination and checks it.
 func (g *gate) run(ctx context.Context, ch *chart.Chart, c combination) (refused bool, objects int, out []finding) {
+	refused, objs, out := g.render(ch, c)
+	if refused || objs == nil {
+		return refused, 0, out
+	}
+	fail := func(reason, subject, detail string) {
+		out = append(out, finding{reason, subject, detail})
+	}
+	for _, f := range g.images(objs) {
+		fail(f.reason, f.subject, f.detail)
+	}
+	for _, f := range g.rbacOf(objs, c) {
+		fail(f.reason, f.subject, f.detail)
+	}
+	for _, f := range g.catalog(ctx, objs) {
+		fail(f.reason, f.subject, f.detail)
+	}
+	return false, len(objs), out
+}
+
+// render renders one combination: its objects with what fairctl applies at
+// cluster scope for its bundled dependencies (nil when it cannot render).
+func (g *gate) render(ch *chart.Chart, c combination) (refused bool, objs []map[string]any, out []finding) {
 	fail := func(reason, subject, detail string) {
 		out = append(out, finding{reason, subject, detail})
 	}
 	vals, err := chartutil.CoalesceValues(ch, c.values)
 	if err != nil {
 		fail(ReasonRender, "values", err.Error())
-		return false, 0, out
+		return false, nil, out
 	}
 	if err := chartutil.ValidateAgainstSchema(ch, vals); err != nil {
-		return true, 0, nil
+		return true, nil, nil
 	}
 	rv, err := chartutil.ToRenderValuesWithSchemaValidation(ch, c.values, common.ReleaseOptions{Name: "fair", Namespace: "fair-platform", IsInstall: true}, nil, true)
 	if err != nil {
 		fail(ReasonRender, "values", err.Error())
-		return false, 0, out
+		return false, nil, out
 	}
 	files, err := engine.Render(ch, rv)
 	if err != nil {
 		fail(ReasonRender, "templates", err.Error())
-		return false, 0, out
+		return false, nil, out
 	}
-	var objs []map[string]any
+	objs = []map[string]any{}
 	seen := map[string]bool{}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		if strings.HasSuffix(name, "NOTES.txt") {
@@ -504,16 +526,7 @@ func (g *gate) run(ctx context.Context, ch *chart.Chart, c combination) (refused
 			objs = append(objs, docs...)
 		}
 	}
-	for _, f := range g.images(objs) {
-		fail(f.reason, f.subject, f.detail)
-	}
-	for _, f := range g.rbacOf(objs, c) {
-		fail(f.reason, f.subject, f.detail)
-	}
-	for _, f := range g.catalog(ctx, objs) {
-		fail(f.reason, f.subject, f.detail)
-	}
-	return false, len(objs), out
+	return false, objs, out
 }
 
 // images checks every image an object names.

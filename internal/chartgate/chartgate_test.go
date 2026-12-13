@@ -111,7 +111,7 @@ func TestChartOptionsPassChecks(t *testing.T) {
 	for _, f := range r.Failures {
 		t.Errorf("%s", f)
 	}
-	wantSwitches := []string{"fipsProbe.enabled", "scanner.enabled"}
+	wantSwitches := []string{"fipsProbe.enabled", "platform.openshift", "scanner.enabled"}
 	for _, b := range fleet.Bundled {
 		wantSwitches = append(wantSwitches, b.Value+".bundled")
 	}
@@ -122,7 +122,7 @@ func TestChartOptionsPassChecks(t *testing.T) {
 	if !slices.Equal(r.Choices, []string{"keyStore.kind", "mode"}) {
 		t.Errorf("choices %v", r.Choices)
 	}
-	// 2^8 switch settings, two key stores, two modes; the schema refuses the
+	// 2^9 switch settings (OpenShift among them, F-014 T-33b), two key stores, two modes; the schema refuses the
 	// bundled Keycloak without the bundled PostgreSQL (a quarter of them).
 	if all := 1 << len(wantSwitches) * 2 * 2; r.Rendered+r.Refused != all || r.Refused != all/4 {
 		t.Errorf("%d rendered, %d refused of %d", r.Rendered, r.Refused, all)

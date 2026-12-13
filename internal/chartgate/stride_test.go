@@ -4,12 +4,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"helm.sh/helm/v4/pkg/chart/common"
 	chartutil "helm.sh/helm/v4/pkg/chart/common/util"
+	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	"helm.sh/helm/v4/pkg/engine"
 
@@ -95,47 +98,61 @@ func TestSTRIDEF014ClusterRights(t *testing.T) {
 		t.Fatal(err)
 	}
 	combos := enumerate(BaseValues, slices.Sorted(maps.Keys(switches)), slices.Sorted(maps.Keys(choices)), switches, choices)
-	rendered, hookRBAC := 0, map[string]bool{}
+	var allowed []combination
 	for _, c := range combos {
 		vals, err := chartutil.CoalesceValues(ch, c.values)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if chartutil.ValidateAgainstSchema(ch, vals) != nil {
-			continue // the schema refuses it
-		}
-		for _, upgrade := range []bool{false, true} {
-			rv, err := chartutil.ToRenderValuesWithSchemaValidation(ch, c.values,
-				common.ReleaseOptions{Name: "fair", Namespace: "fair-platform", IsInstall: !upgrade, IsUpgrade: upgrade}, nil, true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			files, err := engine.Render(ch, rv)
-			if err != nil {
-				t.Fatalf("%s: %v", c.name, err)
-			}
-			rendered++
-			var objs []map[string]any
-			for name, text := range files {
-				if strings.HasSuffix(name, "NOTES.txt") {
-					continue
-				}
-				docs, err := objreader.DecodeYAMLString(text)
-				if err != nil {
-					t.Fatal(err)
-				}
-				objs = append(objs, docs...)
-			}
-			for sw, docs := range res {
-				if c.on[sw] {
-					objs = append(objs, docs...)
-				}
-			}
-			for _, p := range clusterRights(t, objs, hookRBAC) {
-				t.Errorf("%s: %s", c.name, p)
-			}
+		if chartutil.ValidateAgainstSchema(ch, vals) == nil {
+			allowed = append(allowed, c) // else the schema refuses it
 		}
 	}
+	// Rendered concurrently, each worker with its own chart (rendering is
+	// not shared), as Check does: the combinations double with each switch.
+	rendered, hookRBAC := 0, map[string]bool{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	jobs := make(chan combination)
+	for range runtime.NumCPU() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			wch, err := loader.Load(chart)
+			if err != nil {
+				t.Error(err)
+			}
+			seen := map[string]bool{}
+			n := 0
+			for c := range jobs {
+				if wch == nil {
+					continue
+				}
+				for _, upgrade := range []bool{false, true} {
+					problems, err := renderRights(t, wch, c, upgrade, res, seen)
+					if err != nil {
+						t.Errorf("%s: %v", c.name, err)
+						continue
+					}
+					n++
+					for _, p := range problems {
+						t.Errorf("%s: %s", c.name, p)
+					}
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			rendered += n
+			for k := range seen {
+				hookRBAC[k] = true
+			}
+		}()
+	}
+	for _, c := range allowed {
+		jobs <- c
+	}
+	close(jobs)
+	wg.Wait()
 	if rendered == 0 {
 		t.Fatal("no combination rendered")
 	}
@@ -160,6 +177,38 @@ func TestSTRIDEF014ClusterRights(t *testing.T) {
 		t.Errorf("the manifest lists %d RBAC objects of the hook, want 4", n)
 	}
 	t.Logf("%d renders checked", rendered)
+}
+
+// renderRights renders one combination for install or upgrade and lists
+// what in it breaks the rule (seen collects the hooks' RBAC).
+func renderRights(t *testing.T, ch *chart.Chart, c combination, upgrade bool, res map[string][]map[string]any, seen map[string]bool) ([]string, error) {
+	t.Helper()
+	rv, err := chartutil.ToRenderValuesWithSchemaValidation(ch, c.values,
+		common.ReleaseOptions{Name: "fair", Namespace: "fair-platform", IsInstall: !upgrade, IsUpgrade: upgrade}, nil, true)
+	if err != nil {
+		return nil, err
+	}
+	files, err := engine.Render(ch, rv)
+	if err != nil {
+		return nil, err
+	}
+	var objs []map[string]any
+	for name, text := range files {
+		if strings.HasSuffix(name, "NOTES.txt") {
+			continue
+		}
+		docs, err := objreader.DecodeYAMLString(text)
+		if err != nil {
+			return nil, err
+		}
+		objs = append(objs, docs...)
+	}
+	for sw, docs := range res {
+		if c.on[sw] {
+			objs = append(objs, docs...)
+		}
+	}
+	return clusterRights(t, objs, seen), nil
 }
 
 // clusterRights lists what in objs breaks the rule (hookRBAC collects the

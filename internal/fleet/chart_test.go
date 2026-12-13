@@ -3,6 +3,7 @@ package fleet
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -807,7 +808,7 @@ func TestChartValuesSchema(t *testing.T) {
 	// value is read.
 	actionRE := regexp.MustCompile(`\{\{-?\s*(.*?)\s*-?\}\}`)
 	refRE := regexp.MustCompile(`\.Values\.([A-Za-z0-9.]+)`)
-	condRE := regexp.MustCompile(`^if (\.Values\.(scanner|fipsProbe)\.enabled|\.Values\.(postgres|nats|objectStore|keycloak|openbao|collector)\.bundled|eq \.Values\.keyStore\.kind "(kubernetes-secrets|openbao)"|(eq|ne) \.Values\.mode "air-gapped"|and( \((\.Values\.(scanner|fipsProbe)\.enabled|eq \.Values\.keyStore\.kind "(kubernetes-secrets|openbao)"|(eq|ne) \.Values\.mode "air-gapped")\))+)$`)
+	condRE := regexp.MustCompile(`^if (\.Values\.platform\.openshift|\.Values\.(scanner|fipsProbe)\.enabled|\.Values\.(postgres|nats|objectStore|keycloak|openbao|collector)\.bundled|eq \.Values\.keyStore\.kind "(kubernetes-secrets|openbao)"|(eq|ne) \.Values\.mode "air-gapped"|and( \((\.Values\.(scanner|fipsProbe)\.enabled|eq \.Values\.keyStore\.kind "(kubernetes-secrets|openbao)"|(eq|ne) \.Values\.mode "air-gapped")\))+)$`)
 	// The two computed placeholders (F-014 T-18b), each only at its field.
 	computed := map[string]*regexp.Regexp{
 		airGappedTo:      regexp.MustCompile(`^\s*(- )?to: ` + regexp.QuoteMeta(airGappedTo) + `$`),
@@ -853,10 +854,19 @@ func TestChartValuesSchema(t *testing.T) {
 					line = strings.ReplaceAll(line, expr, "")
 				}
 			}
+			// F-014 T-33b: a security context naming user or group IDs is
+			// the reference's, and the same without those IDs on OpenShift.
+			if strings.Contains(line, openShiftCond) {
+				if err := checkOpenShiftLine(line); err != nil {
+					t.Errorf("%s:%d: %v: %s", p, i+1, err, line)
+				}
+				read["platform.openshift"] = true
+			}
 			for _, m := range actionRE.FindAllStringSubmatch(line, -1) {
 				a := m[1]
 				switch {
 				case a == `"{{"`, strings.HasPrefix(a, "/*"), a == "end":
+				case a == "else" && strings.Contains(line, openShiftCond):
 				case strings.HasPrefix(a, "if "):
 					if !condRE.MatchString(a) {
 						t.Errorf("%s:%d: condition %q", p, i+1, a)
@@ -1049,4 +1059,104 @@ func TestChartFiles(t *testing.T) {
 		Keys: filepath.Join(root, "deploy/k8s/keys")}}, filepath.Join(t.TempDir(), "c")); err == nil {
 		t.Error("a release that is not a version renders")
 	}
+}
+
+// openShiftLineRE is a security context's template line (F-014 T-33b).
+var openShiftLineRE = regexp.MustCompile(`^\s*(- )?securityContext: \{\{ if \.Values\.platform\.openshift \}\}(\{.*\})\{\{ else \}\}(\{.*\})\{\{ end \}\}$`)
+
+// checkOpenShiftLine: platform.openshift selects, at a security context
+// only, between the reference's context and the same context without
+// OpenShiftAssigned.
+func checkOpenShiftLine(line string) error {
+	m := openShiftLineRE.FindStringSubmatch(line)
+	if m == nil {
+		return errors.New("platform.openshift outside a security context")
+	}
+	var onOS, ref map[string]any
+	if err := json.Unmarshal([]byte(m[2]), &onOS); err != nil {
+		return err
+	}
+	if err := json.Unmarshal([]byte(m[3]), &ref); err != nil {
+		return err
+	}
+	named := false
+	for _, f := range OpenShiftAssigned {
+		_, ok := ref[f]
+		named = named || ok
+		delete(ref, f)
+	}
+	if !named {
+		return errors.New("a security context without user or group IDs switched")
+	}
+	if !reflect.DeepEqual(onOS, ref) {
+		return fmt.Errorf("the OpenShift context %v is not the reference's without %v", onOS, OpenShiftAssigned)
+	}
+	return nil
+}
+
+// TestChartOpenShift (F-014 T-33b; design §3.17, D-OQ7): platform.openshift
+// removes runAsUser, runAsGroup and fsGroup wherever the reference sets
+// them and changes nothing else: every other hardening setting stays, and
+// no object is added or removed. Brought and bundled, both key stores.
+func TestChartOpenShift(t *testing.T) {
+	chart := renderChart(t)
+	vals, _ := exampleValues(t)
+	idRE := regexp.MustCompile(`\.securityContext\.(runAsUser|runAsGroup|fsGroup) \(structure\)$`)
+	for _, base := range []map[string]any{vals, allBundled(vals)} {
+		for _, ks := range []string{KeyStoreSecrets, KeyStoreOpenBao} {
+			b := cloneJSON(base)
+			setPath(b, "keyStore.kind", ks)
+			onOS := cloneJSON(b)
+			setPath(onOS, "platform.openshift", true)
+			ref, osObjs := chartObjects(t, chart, b), chartObjects(t, chart, onOS)
+			if len(ref) != len(osObjs) {
+				t.Fatalf("%s: platform.openshift changes the objects: %d, %d", ks, len(ref), len(osObjs))
+			}
+			removed := 0
+			for k, o := range ref {
+				if _, ok := osObjs[k]; !ok {
+					t.Errorf("%s: platform.openshift removes %s", ks, k)
+					continue
+				}
+				var diffs []string
+				diff(o, osObjs[k], "", &diffs)
+				for _, d := range diffs {
+					if !idRE.MatchString(d) {
+						t.Errorf("%s: platform.openshift changes %s|%s", ks, k, d)
+					}
+					removed++
+				}
+				if ids := idFields(osObjs[k]); len(ids) > 0 {
+					t.Errorf("%s: %s keeps %v on OpenShift", ks, k, ids)
+				}
+			}
+			if removed == 0 {
+				t.Errorf("%s: platform.openshift removes nothing", ks)
+			}
+		}
+	}
+}
+
+// idFields lists the OpenShiftAssigned fields of every security context
+// under v.
+func idFields(v any) []string {
+	var out []string
+	switch x := v.(type) {
+	case map[string]any:
+		for k, c := range x {
+			if sc, ok := c.(map[string]any); ok && k == "securityContext" {
+				for _, f := range OpenShiftAssigned {
+					if _, ok := sc[f]; ok {
+						out = append(out, f)
+					}
+				}
+			}
+			out = append(out, idFields(c)...)
+		}
+	case []any:
+		for _, c := range x {
+			out = append(out, idFields(c)...)
+		}
+	}
+	return out
 }
