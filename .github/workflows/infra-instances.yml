@@ -9,6 +9,11 @@
 #     environment "instances" (required reviewers, main only; infra/github),
 #     so it waits for an approval, and applies only plans whose digest equals
 #     the plan shown before the approval (scripts/infra-instance.sh).
+#   - Onboarding (F-014 T-34, OQ16): after a new instance's apply, its
+#     licence is issued for the contract's term (license-issue.yml, in the
+#     environment "licensing"); its SaaS preflight runs before the instance
+#     gets its first release, when fleetctl merge-check checks the
+#     onboarding pull request in the fleet repository (docs/operations/fleet.md).
 #   - Daily: every instance planned read-only with -detailed-exitcode; drift
 #     (or an instance that could not be checked) opens or updates the
 #     "drift" issue (scripts/infra-drift.sh; its decision is exercised
@@ -64,6 +69,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       names: ${{ steps.names.outputs.names }}
+      added: ${{ steps.names.outputs.added }}
       configured: ${{ steps.names.outputs.configured }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,6 +87,12 @@ jobs:
             *) names="$(bash scripts/infra-instance.sh list)" ;;
           esac
           echo "names=$(printf '%s\n' $names | jq -R . | jq -sc 'map(select(length > 0))')" >> "$GITHUB_OUTPUT"
+          # New instances (a spec added on main): onboarding issues their licences.
+          added=""
+          if [ "$EVENT" = push ]; then
+            added="$(git diff --name-only --diff-filter=A "$BEFORE" HEAD -- 'infra/instances/*.tfvars' | sed -n 's#^infra/instances/\([^/]*\)\.tfvars$#\1#p')"
+          fi
+          echo "added=$(printf '%s\n' $added | jq -R . | jq -sc 'map(select(length > 0))')" >> "$GITHUB_OUTPUT"
           echo "configured=$([ -n "$FAIR_INSTANCES_CONFIG" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
   # Without AWS: the roots' and modules' tests, every spec file against
@@ -102,6 +114,18 @@ jobs:
         run: bash scripts/infra-check.sh instance instance-account modules/instance modules/instance-pipeline modules/parent-zone
       - name: Drift decision (dry run)
         run: bash scripts/infra-drift.sh -dry-run
+      - name: Every instance's licence terms (F-014 T-34)
+        run: |
+          for f in infra/instances/*.license.json infra/instances/examples/*.license.json; do
+            [ -e "$f" ] || continue
+            go run ./cmd/releasegen license saas -terms "$f" -check
+          done
+          for f in infra/instances/*.tfvars; do
+            [ -e "$f" ] || continue
+            [ -f "${f%.tfvars}.license.json" ] || { echo "$f has no licence terms (${f%.tfvars}.license.json)"; exit 1; }
+          done
+      - name: Onboarding licence (dry run, a test key)
+        run: bash scripts/license-issue.sh -dry-run
 
   plan:
     needs: [instances, check]
@@ -203,6 +227,20 @@ jobs:
           path: approved
       - name: Apply the approved plan
         run: bash scripts/infra-instance.sh apply "${{ matrix.instance }}" approved
+
+  # Onboarding (F-014 T-34, OQ16): each new instance's licence, issued in
+  # the environment "licensing" after a second person's approval.
+  license:
+    needs: [instances, apply]
+    if: github.event_name == 'push' && needs.instances.outputs.added != '[]' && needs.instances.outputs.configured == 'true'
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    uses: ./.github/workflows/license-issue.yml
+    with:
+      instances: ${{ needs.instances.outputs.added }}
+    secrets: inherit
 
   drift:
     needs: [instances]

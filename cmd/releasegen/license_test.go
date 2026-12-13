@@ -5,6 +5,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"os"
 	"path/filepath"
@@ -96,5 +97,73 @@ func TestLicenseIssueWithSignAny(t *testing.T) {
 		"-installation", inst, "-modes", "cloud", "-not-before", "2027-01-01T00:00:00Z", "-not-after", "2028-01-01T00:00:00Z",
 		"-updates-until", "2028-01-01", "-out", filepath.Join(dir, "y")}); err == nil {
 		t.Error("license build accepted an unknown mode")
+	}
+}
+
+// The onboarding dry run (F-014 T-34, design §3.18): the example
+// instance's terms give a licence through license saas, signed by `sign
+// -any` with a throwaway test key, assembled by license file; it verifies
+// for the instance's installation in the mode saas, and for nothing else.
+// scripts/license-issue.sh -dry-run runs the same steps.
+func TestSaaSLicenseDryRun(t *testing.T) {
+	dir := t.TempDir()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, _ := x509.MarshalECPrivateKey(key)
+	priv := filepath.Join(dir, "test.key")
+	pder, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	pub := filepath.Join(dir, "test.pub")
+	keys := filepath.Join(dir, "keys.json")
+	for f, b := range map[string][]byte{
+		priv: pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}),
+		pub:  pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pder}),
+		keys: []byte("{\"format\": \"fair.license-keys.v1\", \"keys\": []}\n"),
+	} {
+		if err := os.WriteFile(f, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The example's terms, with a term ending a year from now.
+	b, err := os.ReadFile(filepath.Join("..", "..", "infra", "instances", "examples", "example.license.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tm, err := license.ParseTerms(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	tm.NotAfter = issued.AddDate(1, 0, 0).Format(license.TimeLayout)
+	tb, _ := json.Marshal(tm)
+	terms := filepath.Join(dir, "example.license-terms.json")
+	if err := os.WriteFile(terms, tb, 0o600); err != nil { // #nosec G703 -- the test's temporary directory
+		t.Fatal(err)
+	}
+	inst, _ := license.SaaSInstallationID("example")
+	lic, file := filepath.Join(dir, "license"), filepath.Join(dir, "example.license.json")
+	for _, s := range [][]string{
+		{"license", "saas", "-terms", terms, "-check"},
+		{"license", "saas", "-terms", terms, "-issued-at", issued.Format(license.TimeLayout), "-out", lic},
+		{"sign", "-any", "-key", priv, "-in", lic},
+		{"license", "file", "-in", lic, "-pub", pub, "-out", file},
+		{"license", "key", "-pub", pub, "-issued-until", issued.AddDate(1, 0, 0).Format(license.TimeLayout), "-keys", keys},
+		{"license", "verify", "-in", file, "-mode", "saas", "-installation", inst, "-keys", keys},
+	} {
+		if err := run(s); err != nil {
+			t.Fatalf("releasegen %s: %v", strings.Join(s, " "), err)
+		}
+	}
+	other, _ := license.SaaSInstallationID("example2")
+	if err := run([]string{"license", "verify", "-in", file, "-mode", "saas", "-installation", other, "-keys", keys}); license.ReasonOf(err) != license.ReasonOtherInstallation {
+		t.Errorf("another instance: %v", err)
+	}
+	if err := run([]string{"license", "verify", "-in", file, "-mode", "self-hosted", "-installation", inst, "-keys", keys}); license.ReasonOf(err) != license.ReasonModeNotPermitted {
+		t.Errorf("self-hosted: %v", err)
+	}
+	// After the term no licence is issued.
+	if err := run([]string{"license", "saas", "-terms", terms, "-issued-at", tm.NotAfter, "-out", lic}); err == nil {
+		t.Error("issued at the term's end")
 	}
 }

@@ -13,6 +13,10 @@
 //	instances/<id>/kustomization.yaml
 //	                            the release pin: the OCIRepository
 //	                            fair-release's spec.ref, tag and digest
+//	instances/<id>/preflight.yaml
+//	                            the instance's SaaS preflight decisions
+//	                            (F-014 T-34: mode saas, no overrides)
+//	instances/<id>/license.json the instance's licence (fair.license-file.v1)
 package fleetctl
 
 import (
@@ -90,6 +94,10 @@ type Instance struct {
 	Pin            Pin // instances/<id>/kustomization.yaml
 	Previous       Pin // the release before Pin (written by promote)
 	RolledBackFrom Pin // the release rollback left (promote refuses it again)
+	// PreflightDecisions is instances/<id>/preflight.yaml, License
+	// instances/<id>/license.json (nil when absent; F-014 T-34).
+	PreflightDecisions []byte
+	License            []byte
 
 	kustomization, rollout string // the files' text
 }
@@ -215,6 +223,26 @@ func loadInstance(t Tree, id string) (Instance, error) {
 		return in, fmt.Errorf("instances/%s: %w", id, err)
 	}
 	in.kustomization, in.rollout = string(k), string(r)
+	es, err := t.ReadDir(path.Join("instances", id))
+	if err != nil {
+		return in, fmt.Errorf("instances/%s: %w", id, err)
+	}
+	for _, e := range es {
+		var dst *[]byte
+		switch {
+		case e.Dir:
+			continue
+		case e.Name == "preflight.yaml":
+			dst = &in.PreflightDecisions
+		case e.Name == "license.json":
+			dst = &in.License
+		default:
+			continue
+		}
+		if *dst, err = t.ReadFile(path.Join("instances", id, e.Name)); err != nil {
+			return in, fmt.Errorf("instances/%s: %w", id, err)
+		}
+	}
 	if in.Pin, err = ReadPin(k); err != nil {
 		return in, fmt.Errorf("instances/%s/kustomization.yaml: %w", id, err)
 	}

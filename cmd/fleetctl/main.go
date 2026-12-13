@@ -11,10 +11,18 @@
 //	    exit 0 when B may merge now (window and gates; rollbacks at once)
 //	fleetctl rollback    -repo DIR (-instance ID[,ID…] | -ring R) [-base REV]
 //	    one branch per instance pinning its previous release
+//	fleetctl license     -repo DIR -instance ID -file LICENSE [-base REV]
+//	    a branch installing the instance's new licence (F-014 T-34)
+//	fleetctl license-due -repo DIR [-terms DIR] [-within D] [-json] [-base REV]
+//	    each instance's licence and the renewal job's action: issue (the
+//	    terms end later) or alert (ending, ended or unusable)
 //
 // Health flags: -credentials DIR (DIR/<instance>/token, ca.crt for the
-// instance's API server), -prometheus URL, -prometheus-token FILE,
-// -prometheus-ca FILE, -readyz-ca FILE.
+// instance's API server; DIR/<instance>/preflight-token for the SaaS
+// preflight), -prometheus URL, -prometheus-token FILE, -prometheus-ca
+// FILE, -readyz-ca FILE; and for the SaaS preflight that promote and
+// merge-check run (F-014 T-34): -fairctl FILE, -package DIR (the release's
+// package), -release-key FILE (the release's pinned public key).
 //
 // Exit status: 0 done, 1 error, 3 stopped by a gate (the pipeline alerts).
 package main
@@ -26,13 +34,16 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/rformer/fair-app/internal/fleetctl"
+	"github.com/rformer/fair-app/internal/license"
 )
 
 // env is what run needs from outside: tests replace the health sources and
@@ -49,7 +60,7 @@ func main() {
 	os.Exit(run(context.Background(), os.Args[1:], e))
 }
 
-const usage = "usage: fleetctl status|promote|merge-check|rollback -repo DIR … (see docs/operations/fleet.md)"
+const usage = "usage: fleetctl status|promote|merge-check|rollback|license|license-due -repo DIR … (see docs/operations/fleet.md)"
 
 func run(ctx context.Context, args []string, e env) int {
 	if len(args) == 0 {
@@ -66,6 +77,10 @@ func run(ctx context.Context, args []string, e env) int {
 		err = mergeCheck(ctx, args[1:], e)
 	case "rollback":
 		err = rollback(ctx, args[1:], e)
+	case "license":
+		err = licenseCmd(ctx, args[1:], e)
+	case "license-due":
+		err = licenseDue(ctx, args[1:], e)
 	default:
 		err = errors.New(usage)
 	}
@@ -98,6 +113,9 @@ func newFlags(name string, e env, health bool) *common {
 		c.fs.StringVar(&c.live.PromToken, "prometheus-token", "", "a bearer token file for Prometheus")
 		c.fs.StringVar(&c.live.PromCA, "prometheus-ca", "", "the CA file for Prometheus")
 		c.fs.StringVar(&c.live.ReadyCA, "readyz-ca", "", "the CA file for the readiness URLs")
+		c.fs.StringVar(&c.live.Fairctl, "fairctl", "fairctl", "the fairctl binary that runs the SaaS preflight")
+		c.fs.StringVar(&c.live.Package, "package", "", "the release's package (the SaaS preflight verifies and renders it)")
+		c.fs.StringVar(&c.live.ReleaseKey, "release-key", "", "the release's pinned public key (PEM)")
 	}
 	return c
 }
@@ -289,4 +307,85 @@ func rollback(ctx context.Context, args []string, e env) error {
 		return err
 	}
 	return write(ctx, e, g, base, plan)
+}
+
+// licenseCmd writes a branch installing an instance's new licence (F-014
+// T-34): the file must verify for the instance (mode saas, its
+// installation) and must not end before the current licence.
+func licenseCmd(ctx context.Context, args []string, e env) error {
+	c := newFlags("license", e, false)
+	instance := c.fs.String("instance", "", "the instance")
+	file := c.fs.String("file", "", "the licence file (fair.license-file.v1)")
+	if err := c.parse(args); err != nil {
+		return err
+	}
+	if *instance == "" || *file == "" {
+		return errors.New("-instance and -file are required")
+	}
+	b, err := os.ReadFile(*file) // #nosec G304 -- the operator's licence file
+	if err != nil {
+		return err
+	}
+	g, base, f, err := c.load(ctx, *c.base)
+	if err != nil {
+		return err
+	}
+	plan, err := f.LicenseChange(*instance, b, e.now())
+	if err != nil {
+		return err
+	}
+	return write(ctx, e, g, base, plan)
+}
+
+// licenseDue reports every instance's licence and the renewal job's action
+// (F-014 T-34): issue when the instance's terms (DIR/<id>.license.json,
+// infra/instances) end later than its licence, alert when the licence ends
+// within -within, has ended or does not verify, and no longer term is
+// recorded.
+func licenseDue(ctx context.Context, args []string, e env) error {
+	c := newFlags("license-due", e, false)
+	termsDir := c.fs.String("terms", "", "the instances' licence terms (infra/instances)")
+	within := c.fs.Duration("within", 60*24*time.Hour, "alert on a licence ending within this")
+	asJSON := c.fs.Bool("json", false, "JSON lines instead of a table")
+	if err := c.parse(args); err != nil {
+		return err
+	}
+	_, _, f, err := c.load(ctx, *c.base)
+	if err != nil {
+		return err
+	}
+	terms := map[string]*license.Terms{}
+	if *termsDir != "" {
+		for _, in := range f.Instances {
+			name := filepath.Join(*termsDir, in.ID+".license.json")
+			b, err := os.ReadFile(name) // #nosec G304 -- the repository's terms files
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			if terms[in.ID], err = license.ParseTerms(b); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+		}
+	}
+	rows, err := f.Renewals(e.now(), *within, terms)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(e.stdout)
+		for _, r := range rows {
+			if err := enc.Encode(r); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	w := tabwriter.NewWriter(e.stdout, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "INSTANCE\tSTATE\tLICENCE\tENDS\tTERM ENDS\tACTION")
+	for _, r := range rows {
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Instance, r.State, dash(r.LicenseID), dash(r.NotAfter), dash(r.TermsNotAfter), dash(r.Action))
+	}
+	return w.Flush()
 }

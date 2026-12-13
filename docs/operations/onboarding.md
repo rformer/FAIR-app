@@ -71,6 +71,8 @@ Until `FAIR_INSTANCES_CONFIG` is set, the workflow runs only its checks that nee
    - `audit_worm_retention_days` and `audit_retention_days`: the agreed retention of the audit trail.
    - `status = "active"`.
 
+   Beside it, write the licence terms `infra/instances/<name>.license.json` (`docs/formats/fair-saas-license-terms-v1.md`): the customer, the contract term's end and the update entitlement. CI refuses a spec without terms.
+
    A spec may set only the fields in `infra/instance/variables.tf`. The pipeline's own values (`infra/instance/pipeline.tf`: the account, the mode, the roles, the log archive, the parent zone) are refused in a spec.
 2. **Open a pull request.** CI checks the spec against every validation (`scripts/infra-check.sh`, mock providers). `infra-instances.yml` then plans read-only and comments the plan on the pull request. For a new instance, only the account's creation can be planned yet. The stack's first plan runs in the apply job, after the account exists, and must only create.
 3. **Review and merge.** A code owner approves (branch protection, T-02). On main the plan runs again. The apply job then waits in the environment `instances` until a reviewer approves it. The reviewer sees main's plan (job summary) and cannot be the person who pushed.
@@ -83,11 +85,14 @@ Until `FAIR_INSTANCES_CONFIG` is set, the workflow runs only its checks that nee
       - Each database role gets a 33-byte random password (`{"password": …}`).
 
       The key set is made on the runner, in memory (`/dev/shm`), and removed when the step ends.
-5. **Hand over to the fleet (T-15).** The root's outputs `service_environment`, `workload_roles` and `cluster` feed the instance's overlay. The in-cluster steps that need the private cluster and database belong to T-15's fleet templates:
+5. **The licence (F-014 T-34).** After the apply, the `license` job runs `license-issue.yml` for each new instance. It waits in the environment `licensing` for a reviewer, then signs the licence with the licence key in KMS (`scripts/license-issue.sh issue`) and uploads it as the artifact `license-<name>`. `scripts/license-issue.sh -dry-run` (CI) issues the example's licence with a throwaway test key.
+6. **Hand over to the fleet (T-15).** The root's outputs `service_environment`, `workload_roles` and `cluster` feed the instance's overlay. The in-cluster steps that need the private cluster and database belong to T-15's fleet templates:
    - External Secrets, the load balancer controller and cert-manager;
    - `iam keys register` of the DB-context key;
    - `scripts/db-bootstrap.sh` with the role passwords;
    - `iam migrate`.
+
+   The fleet pull request adding `instances/<name>/` carries the licence (`license.json`) and the SaaS preflight's decisions (`preflight.yaml`). The instance is ready for its first release only when `fleetctl merge-check` passes that pull request: the licence verifies for the instance, and `fairctl preflight -mode saas` passes against the cluster with no override (`docs/operations/fleet.md`).
 
 ## Changing an instance
 

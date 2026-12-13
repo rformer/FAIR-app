@@ -1,6 +1,7 @@
 package fleetctl
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,7 +11,8 @@ import (
 )
 
 // StopError is a failed gate: the rollout stops here and nothing is
-// written. Gate is flux, soak, readyz, slo, pin or window.
+// written. Gate is flux, soak, readyz, slo, pin, window, preflight or
+// license.
 type StopError struct {
 	Instance, Gate, Detail string
 }
@@ -81,9 +83,11 @@ func Gate(ctx context.Context, src Sources, now time.Time, in Instance, p Pin, s
 // Promote plans the release's next ring (or ring, when named): every
 // instance of the closest earlier ring with instances must pass Gate with
 // that ring's soak; then each instance of the ring not yet on the release
-// gets a branch pinning it, its merge time inside its maintenance window.
-// The first failing instance stops the plan; nothing is planned for it or
-// any later ring.
+// must pass its SaaS preflight for the release (PreflightGate: `fairctl
+// preflight -mode saas`, no overrides; F-014 T-34) and gets a branch
+// pinning it, its merge time inside its maintenance window. The first
+// failing instance stops the plan; nothing is planned for it or any later
+// ring.
 func (f *Fleet) Promote(ctx context.Context, src Sources, now time.Time, rel Pin, ring string) (Plan, error) {
 	if err := rel.Check(true); err != nil {
 		return Plan{}, err
@@ -130,6 +134,9 @@ func (f *Fleet) Promote(ctx context.Context, src Sources, now time.Time, rel Pin
 		if err != nil {
 			return Plan{}, err
 		}
+		if err := PreflightGate(ctx, src, in, rel); err != nil {
+			return Plan{}, err
+		}
 		plan.Changes = append(plan.Changes, c)
 	}
 	return plan, nil
@@ -159,8 +166,10 @@ func promoteChange(in Instance, rel Pin, ring Ring, now time.Time) (Change, erro
 	msg := fmt.Sprintf("Promote %s to %s (ring %s)\n\n"+
 		"Pins instances/%s to %s. The previous release, %s, is recorded for\n"+
 		"rollback. The earlier ring passed its gates (Flux ready on the release,\n"+
-		"the migration done, the soak time, /readyz, no SLO alert); fleetctl\n"+
-		"merge-check repeats them and checks the maintenance window before merge.\n\n"+
+		"the migration done, the soak time, /readyz, no SLO alert) and this\n"+
+		"instance passed fairctl preflight -mode saas for the release with no\n"+
+		"override; fleetctl merge-check repeats them and checks the maintenance\n"+
+		"window before merge.\n\n"+
 		"Fleet-Instance: %s\nFleet-Release: %s\nFleet-Merge-After: %s\nFleet-Merge-Before: %s\n",
 		in.ID, rel.Tag, ring.Name, in.ID, rel, in.Pin, in.ID, rel,
 		start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339))
@@ -233,21 +242,52 @@ func (f *Fleet) Rollback(ids []string, ring string) (Plan, error) {
 }
 
 // MergeCheck decides whether a branch may be merged now (the bot runs it
-// after a human approved the pull request): exactly one instance's pin
-// differs between base and head. A rollback (head records rolled_back_from
-// as base's pin and pins base's previous) merges at once. A promotion
-// needs now inside the instance's maintenance window and the earlier
-// ring's gates passing again on the release, as at promote.
+// after a human approved the pull request). An onboarding branch adds
+// exactly one instance and changes no other: its licence must verify and
+// its SaaS preflight pass on its release (F-014 T-34). A licence branch
+// changes one instance's license.json and no pin: the licence must
+// verify. Otherwise exactly one instance's pin differs between base and
+// head. A rollback (head records rolled_back_from as base's pin and pins
+// base's previous) merges at once. A promotion needs now inside the
+// instance's maintenance window, the earlier ring's gates passing again on
+// the release, as at promote, and the instance's SaaS preflight passing.
 func MergeCheck(ctx context.Context, src Sources, now time.Time, base, head *Fleet) (string, error) {
-	var changed []Instance
+	var changed, added, licensed []Instance
 	for _, h := range head.Instances {
 		b, ok := base.Instance(h.ID)
-		if !ok {
-			return "", fmt.Errorf("instances/%s is new; onboarding is not a promotion", h.ID)
-		}
-		if b.Pin != h.Pin {
+		switch {
+		case !ok:
+			added = append(added, h)
+		case b.Pin != h.Pin:
 			changed = append(changed, h)
+		case !bytes.Equal(b.License, h.License):
+			licensed = append(licensed, h)
 		}
+	}
+	switch {
+	case len(added) > 0:
+		if len(added) != 1 || len(changed) > 0 || len(licensed) > 0 {
+			return "", errors.New("an onboarding branch adds exactly one instance and changes no other")
+		}
+		h := added[0]
+		if err := h.Pin.Check(true); err != nil {
+			return "", fmt.Errorf("instances/%s: %w", h.ID, err)
+		}
+		if err := LicenseGate(h, now); err != nil {
+			return "", err
+		}
+		if err := PreflightGate(ctx, src, h, h.Pin); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s: onboarding on %s may merge now (licence verified, SaaS preflight passed)", h.ID, h.Pin), nil
+	case len(changed) == 0 && len(licensed) == 1:
+		h := licensed[0]
+		if err := LicenseGate(h, now); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s: the licence may merge now", h.ID), nil
+	case len(changed) == 0 && len(licensed) > 1:
+		return "", errNotLicence
 	}
 	if len(changed) != 1 {
 		return "", fmt.Errorf("%d instances change their release pin, want 1", len(changed))
@@ -277,6 +317,9 @@ func MergeCheck(ctx context.Context, src Sources, now time.Time, base, head *Fle
 				return "", err
 			}
 		}
+	}
+	if err := PreflightGate(ctx, src, h, h.Pin); err != nil {
+		return "", err
 	}
 	return fmt.Sprintf("%s: promotion to %s may merge now (window closes %s)", h.ID, h.Pin, end.UTC().Format(time.RFC3339)), nil
 }

@@ -29,6 +29,9 @@ type Sources interface {
 	// Alerts returns the SLO alerts that fired for the instance during the
 	// last `over` (0: the ones firing now).
 	Alerts(ctx context.Context, in Instance, over time.Duration) ([]string, error)
+	// Preflight runs `fairctl preflight -mode saas` against the instance
+	// for the release p (F-014 T-34) and returns its report.
+	Preflight(ctx context.Context, in Instance, p Pin) (PreflightReport, error)
 }
 
 // Flux is what an instance's Flux reports.
@@ -126,7 +129,14 @@ type Live struct {
 	PromToken   string // optional bearer token file
 	PromCA      string // optional CA file (else the system's)
 	ReadyCA     string // optional CA file for the readiness URLs
-	Timeout     time.Duration
+	// The SaaS preflight (F-014 T-34): the fairctl binary, the release's
+	// package (the air-gap package directory fairctl verifies and renders)
+	// and the release's pinned public key. Credentials also holds
+	// <id>/preflight-token, the preflight's read-only token.
+	Fairctl    string
+	Package    string
+	ReleaseKey string
+	Timeout    time.Duration
 }
 
 var (

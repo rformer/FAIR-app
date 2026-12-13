@@ -27,7 +27,7 @@ The fleet repository has the layout of `deploy/fleet`. It starts as a copy of `d
 | `addons/` | Cluster add-ons as HelmReleases: the policy-controller, External Secrets, cert-manager with the AWS Private CA issuer, the AWS Load Balancer Controller. Charts are pinned by exact version and images by digest. |
 | `addons-config/` | The add-ons' instance configuration: the cluster issuer `fair-internal`, the External Secrets account, the gateway's TargetGroupBinding, and the RDS CA bundle (`rds-ca.pem`, AWS's public GovCloud bundle) |
 | `policy/` | The admission policies |
-| `instances/<id>/` | One instance: its release pin (tag and digest), its values (`instance.env`) and its overlay. Its Flux bootstrap reconciles this path. `rollout.yaml` (not a Kubernetes object) holds its ring, maintenance window, health endpoints and previous release for `cmd/fleetctl`. |
+| `instances/<id>/` | One instance: its release pin (tag and digest), its values (`instance.env`) and its overlay. Its Flux bootstrap reconciles this path. `rollout.yaml` (not a Kubernetes object) holds its ring, maintenance window, health endpoints and previous release for `cmd/fleetctl`. `preflight.yaml` holds the decisions of its SaaS preflight and `license.json` its licence (F-014 T-34, below); neither is a Kubernetes object. |
 | `rings/` | The rollout's rings in order, with their soak times: `vendor` (24 h), `canary` (72 h), `general` |
 | `access/`, `.github/workflows/access.yml` | Just-in-time operator access: requests, operators, instances, accessctl's configuration, and the workflow that grants and expires them (T-18, `docs/operations/access.md`) |
 
@@ -49,7 +49,7 @@ After `infra/instance` has been applied (`docs/operations/onboarding.md`), copy 
 | `FAIR_RELEASE_IMAGES`, `FAIR_MIRROR_IMAGES` | globs of where the instance pulls the release's images and the mirrored third-party images (`ghcr.io/rformer/fair-*` and `ghcr.io/rformer/mirror/*`, or the shared ECR mirror's copies) |
 | `FAIR_OPS_*`, `FAIR_KSM_TARGET`, `FAIR_CERT_MANAGER_TARGET` | the operations account's endpoints and the scrape targets |
 
-`internal/fleet`'s tests check that the example sets every variable the release and the templates use. Set the release pin (the tag and the digest from the release's `fleet.json`) and the operations receiver in `kustomization.yaml`, then open a pull request. Bootstrap Flux on the cluster from the pipeline's runner, because the API endpoint is private:
+`internal/fleet`'s tests check that the example sets every variable the release and the templates use. Fill in `preflight.yaml` (the SaaS preflight's decisions, below) and add the instance's licence as `license.json`: the artifact `license-<id>` of the `license-issue` run that onboarding started. Set the release pin (the tag and the digest from the release's `fleet.json`) and the operations receiver in `kustomization.yaml`, then open a pull request. Bootstrap Flux on the cluster from the pipeline's runner, because the API endpoint is private:
 - path `instances/<id>`;
 - the controllers by digest;
 - the kustomize-controller with `--feature-gates=StrictPostBuildSubstitutions=true`, so a missing value fails a step instead of applying an empty string.
@@ -120,6 +120,30 @@ Credentials never go in the fleet repository. Health is read with:
 
 Every connection uses TLS 1.2 or later. An error from any source fails the gate.
 
+### The SaaS preflight (F-014 T-34)
+F-014 OQ4 and design §3.18: the instance's cluster and dependencies pass the same preflight checks as a customer's installation, with no override allowed. Before an instance's pin may change (promote, merge-check of a promotion, and merge-check of the onboarding pull request), fleetctl runs
+
+```sh
+fairctl preflight -mode saas -output json -decisions instances/<id>/preflight.yaml -package <release package> -key <release key> -kubeconfig <generated>
+```
+
+- `instances/<id>/preflight.yaml` is a `fair.install-decisions.v1` file with `mode: saas`, `overrides: []` and `license_file: license.json` (template `deploy/fleet/instances/example/preflight.yaml`). It holds no secret: the credential files it names are absolute paths on the pipeline's runner. fleetctl refuses the file with any override before running anything (`overrides refused: SaaS allows no override (OQ4)`), and fairctl refuses overrides in SaaS too.
+- fleetctl copies the decisions and the licence from the revision checked into a private temporary directory, and writes a kubeconfig naming the instance's API server with `-credentials DIR`'s `DIR/<id>/ca.crt` and `DIR/<id>/preflight-token` (a read-only token bound to the rights of the chart's preflight hook).
+- `-fairctl FILE` (default `fairctl` on the PATH), `-package DIR` (the release's air-gap package, which fairctl verifies with `-release-key FILE`, the release's pinned public key) select the release checked.
+
+The gate passes only for a `fair.preflight-report.v1` of the release in the mode `saas` with the result `passed` and no override. Otherwise the rollout stops (exit 3, gate `preflight`) naming each failing check and finding, for example `check node_fips failed for node/ip-10-40-1-7 (critical, hard floor): …` or `check postgres_tls could not run: …`. Findings about what the release itself creates (not assessed) are never named.
+
+### Licences (F-014 T-34)
+Every instance carries a licence, `instances/<id>/license.json` (`fair.license-file.v1`, mode `saas`, the instance's installation identifier, `docs/formats/fair-saas-license-terms-v1.md`). Onboarding issues it from the instance's terms in the platform repository (`infra/instances/<id>.license.json`) through `license-issue.yml`, the only workflow the licence key's signer trusts; the fleet renews it.
+
+```sh
+fleetctl license -repo ../fleet -instance <id> -file <id>.license.json
+fleetctl license-due -repo ../fleet -terms ../platform/infra/instances [-within 1440h] [-json]
+```
+
+- `license` verifies the file for the instance (the release's licence keys, mode `saas`, its installation) and writes the branch `fleet/license/<licence id>/<id>`, changing only the licence. It refuses the instance's current licence again and a licence ending before the current one. `merge-check` verifies a licence branch again before it merges.
+- `license-due` reports each instance's licence (`valid`, `ending` within `-within`, default 60 days, `ended`, `invalid`, `missing`) and the renewal job's action: `issue` when the instance's terms end later than its licence, `alert` when it is ending, ended or unusable with no longer term recorded. `license-issue.yml` runs it daily: it issues (after the `licensing` environment's approval) and opens a pull request here, and an alert opens the `licence` issue for vendor operations.
+
 ### The gates
 An instance passes when every one of these holds:
 1. **pin**: it is pinned to the release, tag and digest.
@@ -150,6 +174,8 @@ fleetctl never pushes. Its commit message names the instance's next maintenance 
 - a release the instance was rolled back from;
 - a branch that already exists.
 
+Before planning an instance's branch, promote runs its SaaS preflight for the release (above); a failing preflight stops the rollout there, and nothing is written.
+
 Promote one ring at a time. The next ring's gates need this ring's soak.
 
 ### Merge
@@ -162,6 +188,9 @@ fleetctl merge-check -repo ../fleet -branch fleet/promote/v0.2.0/<id> [-base mai
 merge-check requires exactly one instance's pin to change between base and branch.
 - **A promotion** needs the time to be inside that instance's maintenance window, and the earlier ring's gates to pass again on the release. Health may have changed since promote.
 - **A rollback** may merge at once.
+- A promotion also needs the instance's SaaS preflight to pass again on the release.
+- **An onboarding** branch adds exactly one instance and changes no other. Its `license.json` must verify for the instance and not have ended, and its SaaS preflight must pass on its pinned release, before the instance gets its first release.
+- **A licence** branch changes one instance's `license.json` and no pin; the licence must verify for the instance.
 
 Exit status 3 means wait: the window is closed, or a gate is failing.
 

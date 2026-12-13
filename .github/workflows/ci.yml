@@ -580,6 +580,8 @@ jobs:
   # AWS over recorded plans: clean, drifted, failed and missing plans,
   # changes outside OpenTofu the code does not manage, a plan deleting a
   # retained store. Each must reach its recorded verdict and issue text.
+  # F-014 T-34 (OQ16): also the onboarding licence's dry run, a test-key
+  # licence from the example's terms (scripts/license-issue.sh -dry-run).
   infra-drift:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -592,6 +594,8 @@ jobs:
           go-version-file: go.mod
       - name: Drift job dry run (scripts/infra-drift.sh -dry-run)
         run: bash scripts/infra-drift.sh -dry-run
+      - name: Onboarding licence dry run (scripts/license-issue.sh -dry-run)
+        run: bash scripts/license-issue.sh -dry-run
 
   # F-015 T-32, F-012 T-02 (AC-01): every page end to end against the real
   # services, database and simulation engine, with axe WCAG 2.1 AA scans:

@@ -1,0 +1,79 @@
+# F-014 T-34 (OQ4; design §3.18; F-012 design §3.6 amended): the decisions
+# the fleet's SaaS preflight runs with (fair.install-decisions.v1,
+# docs/formats/fair-install-decisions-v1.md). Not a Kubernetes object: Flux
+# reconciles kustomization.yaml, which does not include this file.
+#
+# fleetctl promote and merge-check (onboarding and promotion) run
+#   fairctl preflight -mode saas -decisions preflight.yaml -package <release> -key <release key>
+# against the instance before its pin may change. SaaS allows no override:
+# fleetctl refuses this file with any entry in overrides, and fairctl
+# refuses them too. license_file is the instance's licence beside this
+# file. No secret is ever here: the credential files named below are the
+# pipeline runner's (absolute paths under its credentials directory, the
+# one fleetctl's -credentials names), filled from the instance's Secrets
+# Manager entries for the run.
+format: fair.install-decisions.v1
+operator: FAIR fleet pipeline
+mode: saas
+profile: fedramp-moderate
+currency: USD
+license_file: license.json
+idp:
+  kind: oidc
+  name: Example customer SSO
+  issuer: https://login.example.fair-risk.example/
+  client_id: fair-platform
+  client_secret_file: /run/fleet/example/oidc-client-secret
+  domains: [example.fair-risk.example]
+admin:
+  email: admin@example.fair-risk.example
+  subject: "example-admin-subject"
+scanner:
+  access: grant
+  manifest_sha256: 3f5b9c8a6e0d1f2a4b7c9e0d1f2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0d1e2
+node_fips:
+  evidence: probe
+attestations:
+  secrets_encryption:
+    reason: EKS encrypts Secrets with the instance's KMS key (infra/modules/instance)
+break_glass:
+  enabled: false
+overrides: []
+sizes:
+  audit_storage_quota: 500Gi
+  replicas:
+    gateway: 3
+hosts:
+  platform: example.fair-risk.example
+  ingress_cidr: 10.40.0.0/20
+  api_server_cidr: 10.40.16.0/20
+registry: registry.example.fair-risk.example/fair
+key_store:
+  kind: kubernetes-secrets
+tls:
+  issuer: cert-manager
+  cert_manager_issuer: fair-internal
+dependencies:
+  postgres:
+    host: fair-example.cluster-example.us-gov-west-1.rds.amazonaws.com
+    port: 5432
+    database: fair
+    admin_user: fair_admin
+    admin_password_file: /run/fleet/example/postgres-admin-password
+    ca_file: /run/fleet/example/rds-ca.pem
+  nats:
+    bundled: true
+  object_store:
+    endpoint: https://s3-fips.us-gov-west-1.amazonaws.com
+    region: us-gov-west-1
+    audit_bucket: fair-example-audit-store
+    report_bucket: fair-example-report-store
+    worm_bucket: fair-example-audit-worm
+    access_key_file: /run/fleet/example/s3-access-key
+    secret_key_file: /run/fleet/example/s3-secret-key
+  keycloak:
+    bundled: false
+  openbao:
+    bundled: false
+  collector:
+    bundled: true

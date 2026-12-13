@@ -28,6 +28,10 @@ type fake struct {
 	m     map[string]*health
 	calls []string
 	overs map[string]time.Duration
+	// pre: the SaaS preflight's report per instance (default: passed for
+	// the release asked); preErr: fairctl failing.
+	pre    map[string]PreflightReport
+	preErr map[string]error
 }
 
 type health struct {
@@ -38,7 +42,30 @@ type health struct {
 	alertsErr error
 }
 
-func newFake() *fake { return &fake{m: map[string]*health{}, overs: map[string]time.Duration{}} }
+func newFake() *fake {
+	return &fake{m: map[string]*health{}, overs: map[string]time.Duration{}, pre: map[string]PreflightReport{}, preErr: map[string]error{}}
+}
+
+func (f *fake) Preflight(_ context.Context, in Instance, p Pin) (PreflightReport, error) {
+	f.calls = append(f.calls, "preflight "+in.ID)
+	if err := f.preErr[in.ID]; err != nil {
+		return PreflightReport{}, err
+	}
+	if r, ok := f.pre[in.ID]; ok {
+		return r, nil
+	}
+	return passedReport(p), nil
+}
+
+func (f *fake) preflighted() []string {
+	var out []string
+	for _, c := range f.calls {
+		if id, ok := strings.CutPrefix(c, "preflight "); ok {
+			out = append(out, id)
+		}
+	}
+	return out
+}
 
 // on makes id healthy on p since t.
 func (f *fake) on(id string, p Pin, since time.Time) *health {
@@ -306,7 +333,7 @@ func TestPromoteRings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.Ring != "vendor" || len(plan.Gated) != 0 || len(plan.Changes) != 1 || len(src.calls) != 0 {
+	if plan.Ring != "vendor" || len(plan.Gated) != 0 || len(plan.Changes) != 1 || strings.Join(src.calls, ",") != "preflight vendor-1" {
 		t.Fatalf("first ring: %+v, calls %v", plan, src.calls)
 	}
 	c := plan.Changes[0]

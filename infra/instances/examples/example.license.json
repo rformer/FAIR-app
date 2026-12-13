@@ -1,0 +1,11 @@
+{
+  "format": "fair.saas-license-terms.v1",
+  "instance": "example",
+  "customer": {
+    "id": "example-co",
+    "name": "Example Company (fictional)"
+  },
+  "not_after": "2027-12-31T23:59:59Z",
+  "updates_until": "2027-12-31",
+  "named_users": 50
+}

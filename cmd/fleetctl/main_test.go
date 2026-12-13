@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/rformer/fair-app/internal/fleetctl"
+	"github.com/rformer/fair-app/internal/license"
+	"github.com/rformer/fair-app/internal/license/licensetest"
 )
 
 var (
@@ -27,6 +29,7 @@ var (
 type healthy struct {
 	on     map[string]fleetctl.Pin
 	alerts []string
+	refuse map[string]fleetctl.PreflightFinding
 }
 
 func (h healthy) Flux(_ context.Context, in fleetctl.Instance) (fleetctl.Flux, error) {
@@ -46,6 +49,17 @@ func (h healthy) Ready(context.Context, fleetctl.Instance) error { return nil }
 
 func (h healthy) Alerts(context.Context, fleetctl.Instance, time.Duration) ([]string, error) {
 	return h.alerts, nil
+}
+
+// Preflight passes for the release asked, or reports h.refuse's finding
+// for the instances it names.
+func (h healthy) Preflight(_ context.Context, in fleetctl.Instance, p fleetctl.Pin) (fleetctl.PreflightReport, error) {
+	r := fleetctl.PreflightReport{Format: fleetctl.PreflightReportFormat, Release: p.Tag, Purpose: "check", Mode: "saas", Result: "passed"}
+	if f, ok := h.refuse[in.ID]; ok {
+		r.Result = "refused"
+		r.Checks = []fleetctl.PreflightCheck{{ID: "node_fips", Result: "failed", Findings: []fleetctl.PreflightFinding{f}}}
+	}
+	return r, nil
 }
 
 // repo commits internal/fleetctl's fixture fleet into a new repository.
@@ -141,6 +155,20 @@ func TestCommands(t *testing.T) {
 		t.Error("-digest disagreeing with fleet.json accepted")
 	}
 
+	// A failing SaaS preflight on vendor-1 stops the first ring, naming the
+	// finding; nothing is written (F-014 T-34).
+	git(t, dir, "branch", "-D", "fleet/promote/v0.2.0/vendor-1")
+	refusing := healthy{on: all.on, refuse: map[string]fleetctl.PreflightFinding{
+		"vendor-1": {Subject: "node/ip-10-40-1-7", Severity: "critical", HardFloor: true, Remediation: "Run the node on a FIPS-enabled AMI."}}}
+	code, out, errs = fleetctlRun(t, refusing, "promote", "-repo", dir, "-release", "v0.2.0", "-digest", d2)
+	if code != 3 || !strings.Contains(errs, "rollout stopped at vendor-1: preflight gate: refused (refused): check node_fips failed for node/ip-10-40-1-7") ||
+		strings.Contains(out, "branch") {
+		t.Errorf("promote with a failing preflight %d: %s %s", code, out, errs)
+	}
+	if code, _, _ = fleetctlRun(t, all, "promote", "-repo", dir, "-release", "v0.2.0", "-digest", d2); code != 0 {
+		t.Fatalf("promote again: %d", code)
+	}
+
 	// The bot's check before merging vendor-1's branch (always open).
 	code, out, errs = fleetctlRun(t, all, "merge-check", "-repo", dir, "-branch", "fleet/promote/v0.2.0/vendor-1")
 	if code != 0 || !strings.Contains(out, "may merge now") {
@@ -188,4 +216,58 @@ func git(t *testing.T, dir string, args ...string) string {
 		t.Fatalf("git %v: %v %s", args, err, out)
 	}
 	return string(out)
+}
+
+// TestLicenseCommands (F-014 T-34): license writes a branch with the
+// instance's new licence; license-due reports what the renewal job does.
+func TestLicenseCommands(t *testing.T) {
+	dir := repo(t)
+	iss := licensetest.New(t)
+	old := fleetctl.LicenseVerifier
+	fleetctl.LicenseVerifier = func() (*license.Verifier, error) { return iss.Verifier(nil), nil }
+	t.Cleanup(func() { fleetctl.LicenseVerifier = old })
+	inst, _ := license.SaaSInstallationID("canary-1")
+	l := licensetest.License("saas-canary-1-a", inst, now.AddDate(1, 0, 0), license.ModeSaaS)
+	l.IssuedAt = now.Add(-time.Hour).Format(license.TimeLayout)
+	l.NotBefore = l.IssuedAt
+	file := filepath.Join(t.TempDir(), "canary-1.license.json")
+	if err := os.WriteFile(file, iss.Issue(t, l), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	all := healthy{}
+	code, out, errs := fleetctlRun(t, all, "license", "-repo", dir, "-instance", "canary-1", "-file", file)
+	if code != 0 || !strings.Contains(out, "canary-1: branch fleet/license/saas-canary-1-a/canary-1") {
+		t.Fatalf("license %d: %s %s", code, out, errs)
+	}
+	if code, _, _ = fleetctlRun(t, all, "license", "-repo", dir, "-instance", "canary-2", "-file", file); code != 1 {
+		t.Error("canary-1's licence accepted for canary-2")
+	}
+	code, out, errs = fleetctlRun(t, all, "merge-check", "-repo", dir, "-branch", "fleet/license/saas-canary-1-a/canary-1")
+	if code != 0 || !strings.Contains(out, "canary-1: the licence may merge now") {
+		t.Errorf("merge-check %d: %s %s", code, out, errs)
+	}
+	git(t, dir, "merge", "-q", "--ff-only", "fleet/license/saas-canary-1-a/canary-1")
+
+	terms := t.TempDir()
+	if err := os.WriteFile(filepath.Join(terms, "canary-2.license.json"), []byte(`{"format": "fair.saas-license-terms.v1", "instance": "canary-2",
+  "customer": {"id": "beta", "name": "Beta"}, "not_after": "2027-11-28T00:00:00Z", "updates_until": "2027-11-28"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = fleetctlRun(t, all, "license-due", "-repo", dir, "-terms", terms, "-json")
+	if code != 0 {
+		t.Fatalf("license-due %d: %s", code, errs)
+	}
+	for _, want := range []string{`{"instance":"canary-1","state":"valid","license_id":"saas-canary-1-a"`,
+		`{"instance":"canary-2","state":"missing","terms_not_after":"2027-11-28T00:00:00Z","action":"issue"}`,
+		`{"instance":"vendor-1","state":"missing","action":"alert"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("license-due lacks %s:\n%s", want, out)
+		}
+	}
+	if code, out, _ = fleetctlRun(t, all, "license-due", "-repo", dir); code != 0 || !strings.Contains(out, "TERM ENDS") {
+		t.Errorf("license-due table %d:\n%s", code, out)
+	}
+	if code, _, _ = fleetctlRun(t, all, "license", "-repo", dir); code != 1 {
+		t.Error("license without -instance and -file")
+	}
 }

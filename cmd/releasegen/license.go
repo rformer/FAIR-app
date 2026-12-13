@@ -35,9 +35,16 @@ import (
 //	releasegen license verify -in LICENSE -mode MODE [-installation UUID] [-keys FILE]
 //	    verifies a licence file as the platform does, with the embedded keys
 //	    or a keys file.
+//	releasegen license saas -terms FILE [-issued-at T] [-check] -out FILE
+//	    a SaaS instance's licence from its terms file (F-014 T-34, design
+//	    §3.18; fair.saas-license-terms.v1): mode saas, the instance's
+//	    installation identifier, valid from the issue instant to the term's
+//	    end; -check only validates the terms (CI).
+//	releasegen license saas-id -instance NAME
+//	    prints a SaaS instance's installation identifier.
 func licenseCmd(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: releasegen license build | file | key | verify")
+		return errors.New("usage: releasegen license build | file | key | verify | saas | saas-id")
 	}
 	fs := flag.NewFlagSet("license "+args[0], flag.ContinueOnError)
 	switch args[0] {
@@ -172,6 +179,55 @@ func licenseCmd(args []string) error {
 		l := got.License
 		fmt.Fprintf(os.Stderr, "licence %s for installation %s (%s): %s to %s, updates until %s, key %s, verified\n",
 			l.LicenseID, l.InstallationID, strings.Join(l.Modes, ", "), l.NotBefore, l.NotAfter, l.UpdatesUntil, got.KeyID)
+		return nil
+	case "saas":
+		termsFile := fs.String("terms", "", "the instance's terms (infra/instances/<instance>.license.json)")
+		issuedAt := fs.String("issued-at", "", "issue instant (default now)")
+		check := fs.Bool("check", false, "only validate the terms")
+		out := fs.String("out", "", "output file (the licence's canonical bytes, to sign)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		b, err := os.ReadFile(*termsFile) // #nosec G304 G703 -- the repository's terms file
+		if err != nil {
+			return err
+		}
+		terms, err := license.ParseTerms(b)
+		if err != nil {
+			return fmt.Errorf("%s: %w", *termsFile, err)
+		}
+		if *check {
+			return nil
+		}
+		if *out == "" {
+			return errors.New("license saas: -out is required")
+		}
+		at := time.Now().UTC()
+		if *issuedAt != "" {
+			if at, err = time.Parse(license.TimeLayout, *issuedAt); err != nil {
+				return fmt.Errorf("license saas: -issued-at as %s: %w", license.TimeLayout, err)
+			}
+		}
+		l, err := terms.License(at)
+		if err != nil {
+			return fmt.Errorf("%s: %w", *termsFile, err)
+		}
+		c, err := license.Encode(l)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "licence %s for %s (installation %s) until %s\n", l.LicenseID, terms.Instance, l.InstallationID, l.NotAfter)
+		return os.WriteFile(*out, c, 0o644) // #nosec G306 G703 -- a licence is not secret; the operator's path
+	case "saas-id":
+		instance := fs.String("instance", "", "the instance id")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		id, err := license.SaaSInstallationID(*instance)
+		if err != nil {
+			return err
+		}
+		fmt.Println(id)
 		return nil
 	default:
 		return fmt.Errorf("unknown license command %q", args[0])

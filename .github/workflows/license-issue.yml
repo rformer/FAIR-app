@@ -1,0 +1,212 @@
+# F-014 T-34 (OQ16; F-014 design §3.18; F-012 design §3.6 amended; ADR-018
+# amendment 1): SaaS licences. The only workflow fair-license-signer trusts
+# (infra/modules/license-signing: this file from main, in the protected
+# environment "licensing", whose required reviewers approve each signing).
+#
+#   - Onboarding: infra-instances.yml calls it after a new instance's apply
+#     (workflow_call); the licence is issued for the contract's term from
+#     infra/instances/<name>.license.json and uploaded as an artifact for
+#     the instance's onboarding pull request to the fleet repository.
+#   - Renewal: a merged change to an instance's terms (a new contract term)
+#     issues again; and every day `fleetctl license-due` over the fleet
+#     repository issues for instances whose terms end later than their
+#     licence and alerts (the "licence" issue) on licences ending within 60
+#     days, ended or unusable with no longer term recorded: a SaaS
+#     licence's lapse is a vendor operations alert, never a customer's
+#     first notice.
+#   - By hand (workflow_dispatch): one instance.
+#
+# A licence reaches an instance that is already in the fleet repository as
+# a branch made by `fleetctl license` and a pull request there; fleetctl
+# merge-check verifies it again before merge. The licence is not secret.
+# The signing key stays in KMS; the job's only credential is its OIDC
+# token. Repository variables: FAIR_LICENSE_KMS_KEY (alias/fair-license),
+# FAIR_LICENSE_ROLE_ARN, FAIR_LICENSE_REGION, FAIR_FLEET_REPOSITORY
+# (owner/name); secret FAIR_FLEET_TOKEN (contents and pull requests on the
+# fleet repository only). Until the fleet repository is configured, only
+# issuance runs.
+name: license-issue
+
+on:
+  workflow_call:
+    inputs:
+      instances:
+        description: "A JSON array of instance names (infra/instances/<name>.tfvars)"
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      instance:
+        description: "The instance (infra/instances/<name>.license.json)"
+        required: true
+  push:
+    branches: [main]
+    paths: ["infra/instances/*.license.json"]
+  schedule:
+    - cron: "17 6 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: license-issue
+  cancel-in-progress: false
+
+env:
+  GOFIPS140: v1.0.0
+  CGO_ENABLED: "0"
+  FLEET_REPOSITORY: ${{ vars.FAIR_FLEET_REPOSITORY }}
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    outputs:
+      issue: ${{ steps.pick.outputs.issue }}
+      alert: ${{ steps.pick.outputs.alert }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        env:
+          GOFIPS140: ""
+        with:
+          go-version-file: go.mod
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.FLEET_REPOSITORY != '' && github.event_name == 'schedule'
+        with:
+          repository: ${{ vars.FAIR_FLEET_REPOSITORY }}
+          token: ${{ secrets.FAIR_FLEET_TOKEN }}
+          path: fleet
+          persist-credentials: false
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          CALLED: ${{ inputs.instances }}
+          ONE: ${{ inputs.instance }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          alert='[]'
+          if [ -n "$CALLED" ]; then
+            issue="$CALLED"
+          else
+            case "$EVENT" in
+              workflow_dispatch) issue="$(jq -cn --arg n "$ONE" '[$n]')" ;;
+              push)
+                issue="$(git diff --name-only --diff-filter=d "$BEFORE" HEAD -- 'infra/instances/*.license.json' \
+                  | sed -n 's#^infra/instances/\([^/]*\)\.license\.json$#\1#p' | jq -R . | jq -sc .)" ;;
+              schedule)
+                if [ -z "$FLEET_REPOSITORY" ]; then
+                  echo "FAIR_FLEET_REPOSITORY is not set: nothing to renew from"; issue='[]'
+                else
+                  go run ./cmd/fleetctl license-due -repo fleet -terms infra/instances -json > due.jsonl
+                  issue="$(jq -sc '[.[] | select(.action == "issue") | .instance]' due.jsonl)"
+                  alert="$(jq -sc '[.[] | select(.action == "alert")]' due.jsonl)"
+                fi ;;
+              *) issue='[]' ;;
+            esac
+          fi
+          echo "$issue" | jq -e 'type == "array" and all(.[]; test("^[a-z][a-z0-9-]{1,19}[a-z0-9]$"))' >/dev/null \
+            || { echo "not a list of instance names: $issue"; exit 1; }
+          echo "issue=$(echo "$issue" | jq -c .)" >> "$GITHUB_OUTPUT"
+          echo "alert=$(echo "$alert" | jq -c .)" >> "$GITHUB_OUTPUT"
+
+  issue:
+    needs: [select]
+    if: needs.select.outputs.issue != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: licensing
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        instance: ${{ fromJSON(needs.select.outputs.issue) }}
+    env:
+      AWS_ROLE_ARN: ${{ vars.FAIR_LICENSE_ROLE_ARN }}
+      AWS_REGION: ${{ vars.FAIR_LICENSE_REGION }}
+      FAIR_LICENSE_KMS_KEY: ${{ vars.FAIR_LICENSE_KMS_KEY }}
+      INSTANCE: ${{ matrix.instance }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        env:
+          GOFIPS140: ""
+        with:
+          go-version-file: go.mod
+      - name: The workflow's OIDC token (the only credential)
+        run: |
+          [ -n "$FAIR_LICENSE_KMS_KEY" ] && [ -n "$AWS_ROLE_ARN" ] && [ -n "$AWS_REGION" ] \
+            || { echo "FAIR_LICENSE_KMS_KEY, FAIR_LICENSE_ROLE_ARN and FAIR_LICENSE_REGION are required"; exit 1; }
+          install -d -m 0700 "$RUNNER_TEMP/oidc"
+          curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value > "$RUNNER_TEMP/oidc/token"
+          chmod 0600 "$RUNNER_TEMP/oidc/token"
+          echo "AWS_WEB_IDENTITY_TOKEN_FILE=$RUNNER_TEMP/oidc/token" >> "$GITHUB_ENV"
+      - name: Issue the licence (KMS)
+        run: bash scripts/license-issue.sh issue "$INSTANCE" license
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: license-${{ matrix.instance }}
+          path: license/${{ matrix.instance }}.license.json
+          retention-days: 90
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.FLEET_REPOSITORY != ''
+        with:
+          repository: ${{ vars.FAIR_FLEET_REPOSITORY }}
+          token: ${{ secrets.FAIR_FLEET_TOKEN }}
+          path: fleet
+          fetch-depth: 0
+      - name: Deliver to the fleet (a branch and a pull request)
+        if: env.FLEET_REPOSITORY != ''
+        env:
+          GH_TOKEN: ${{ secrets.FAIR_FLEET_TOKEN }}
+        run: |
+          if [ ! -d "fleet/instances/$INSTANCE" ]; then
+            echo "instances/$INSTANCE is not in the fleet repository yet: add artifact license-$INSTANCE as instances/$INSTANCE/license.json to its onboarding pull request (docs/operations/fleet.md)"
+            exit 0
+          fi
+          git -C fleet config user.name "fair-license-issue"
+          git -C fleet config user.email "fair-license-issue@users.noreply.github.com"
+          out="$(go run ./cmd/fleetctl license -repo fleet -instance "$INSTANCE" -file "license/$INSTANCE.license.json")"
+          echo "$out"
+          branch="$(echo "$out" | sed -n 's#^.*: branch \([^ ]*\) .*$#\1#p')"
+          [ -n "$branch" ] || { echo "no branch written"; exit 1; }
+          git -C fleet push origin "refs/heads/$branch:refs/heads/$branch"
+          gh pr create -R "$FLEET_REPOSITORY" --head "$branch" --base main \
+            --title "Licence for $INSTANCE" \
+            --body "Issued by license-issue.yml run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. fleetctl merge-check verifies it before merge."
+
+  alert:
+    needs: [select]
+    if: needs.select.outputs.alert != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Alert vendor operations
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALERT: ${{ needs.select.outputs.alert }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "SaaS licences need vendor operations (F-014 OQ16): extend the contract term in infra/instances/<name>.license.json, or decommission."
+            echo
+            echo "$ALERT" | jq -r '.[] | "- \(.instance): \(.state)\(if .not_after then ", ends \(.not_after)" else "" end) (\(.detail // "no detail"))"'
+            echo
+            echo "Run: $RUN"
+          } > issue.md
+          gh label create licence -R "${{ github.repository }}" --color B60205 --description "SaaS licence lapsing (F-014 OQ16)" --force >/dev/null
+          title="SaaS licences lapsing"
+          n="$(gh issue list -R "${{ github.repository }}" --state open --label licence --search "in:title \"$title\"" --json number -q '.[0].number')"
+          if [ -n "$n" ]; then
+            gh issue comment "$n" -R "${{ github.repository }}" --body-file issue.md
+          else
+            gh issue create -R "${{ github.repository }}" --title "$title" --label licence --body-file issue.md
+          fi
+          exit 1
