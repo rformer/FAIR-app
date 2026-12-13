@@ -182,8 +182,9 @@ func recordInstallation(ctx context.Context, conn *pgx.Conn, _ audit.Emitter, r 
 	}
 	rel := r.Facts.Release
 	var id string
-	if err := conn.QueryRow(ctx, "SELECT install.begin_install($1, $2, $3, $4, $5, $6, $7)::text", lic.InstallationID, lic.CustomerID,
-		r.Decisions.Mode, rel.Release, rel.ManifestDigest, nullable(rel.PackageDigest), r.operator()).Scan(&id); err != nil {
+	if err := conn.QueryRow(ctx, "SELECT install.begin_install($1, $2, $3, $4, $5, $6, $7, $8)::text", lic.InstallationID, lic.CustomerID,
+		r.Decisions.Mode, rel.Release, rel.ManifestDigest, nullable(rel.PackageDigest), nullable(rel.ComponentDefinitionDigest),
+		r.operator()).Scan(&id); err != nil {
 		return err
 	}
 	st, err := install.StoreAsOperator(ctx, conn, lic.Verified, r.operator(), "")

@@ -214,6 +214,8 @@ func releaseCheck(online bool, reportFile, manifestFile string, g gateInputs) er
 		detail = err.Error()
 	}
 	r.Checks = append(r.Checks, profilegen.Check{Name: "The engine image passed its validation suite", OK: err == nil, Detail: detail})
+	// F-014 T-29 (AC-44; design §3.13): the component definition's gate.
+	r.Checks = append(r.Checks, complianceChecks(".")...)
 	// F-014 T-09 (AC-02, AC-03): the chart and the air-gap package.
 	r.Checks = append(r.Checks, chartChecks(ctx, g)...)
 	md := r.Markdown()

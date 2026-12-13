@@ -73,7 +73,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: releasegen manifest | fleet | chart | push-chart | package | sign | verify | public | license | permissions | notes | profiles | component-definition (see the command documentation)")
+		return errors.New("usage: releasegen manifest | fleet | chart | push-chart | package | sign | verify | public | license | permissions | notes | profiles | component-definition | responsibility-matrix (see the command documentation)")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ExitOnError)
 	switch args[0] {
@@ -281,6 +281,8 @@ func run(args []string) error {
 		return profiles(args[1:])
 	case "component-definition":
 		return componentDefinition(args[1:])
+	case "responsibility-matrix":
+		return responsibilityMatrix(args[1:])
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}

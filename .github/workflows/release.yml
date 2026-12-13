@@ -8,7 +8,8 @@
 #                 with its SBOM attested
 #   provenance    SLSA Build L3 provenance for every staged image
 #   manifest      the release manifest (registry digests, RBAC hashes, the
-#                 engine's validation record), the OSCAL component definition,
+#                 engine's validation record), the OSCAL component definition
+#                 and its customer responsibility matrix (F-014 T-29),
 #                 the OpenAPI bundle, fair-audit-verify, the SBOMs; the
 #                 fleet's per-release manifests (releasegen fleet, F-012
 #                 T-15) pushed to staging as an OCI artifact, keyless-signed;
@@ -286,6 +287,11 @@ jobs:
           cosign sign --yes "$(jq -r .staging release/fleet.json)"
       - name: OSCAL component definition
         run: go run ./cmd/releasegen component-definition -version "$VERSION" -source-date "$(git log -1 --format=%ct)" -out release/component-definition.json
+      # F-014 T-29 (AC-45; design §3.13): the customer responsibility matrix
+      # of that component definition (JSON, CSV, HTML, PDF/UA-1), in the
+      # release's SHA256SUMS and the air-gap package's compliance/.
+      - name: Responsibility matrix
+        run: go run ./cmd/releasegen responsibility-matrix -component-definition release/component-definition.json -out release
       - name: OpenAPI bundle
         run: |
           bash scripts/openapi-bundle.sh "$VERSION" "$RUNNER_TEMP/openapi"

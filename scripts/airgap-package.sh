@@ -9,7 +9,8 @@
 #
 # RELEASE_DIR  the signed release (release-manifest.json and .sig, cosign.pub,
 #              the chart fair-platform-<v>.tgz, profile packages, fairctl-*,
-#              fair-audit-verify-*, component-definition.json, release-notes.md)
+#              fair-audit-verify-*, component-definition.json, responsibility-matrix.*,
+#              release-notes.md)
 # WINDOW_DIR   scripts/release-window.sh's output (package-meta.env, notes/)
 # OUT_DIR      receives fair-<version>-airgap.tar and its release-key
 #              signature fair-<version>-airgap.tar.sig

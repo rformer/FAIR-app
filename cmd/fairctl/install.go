@@ -171,7 +171,8 @@ func installCmd(e *env, args []string) int {
 			return err
 		}
 		out.Fact("release", got.manifest.Release)
-		return r.RecordRelease(installrun.Release{Release: got.manifest.Release, ManifestDigest: got.manifestDigest, PackageDigest: got.packageDigest})
+		return r.RecordRelease(installrun.Release{Release: got.manifest.Release, ManifestDigest: got.manifestDigest, PackageDigest: got.packageDigest,
+			ComponentDefinitionDigest: got.componentDefinitionDigest})
 	})
 	steps[installer.StepDecisions] = installrun.StepFunc(func(ctx context.Context, r *installrun.Run) error {
 		if err := r.RecordDecisionsFile(hex.EncodeToString(sum[:])); err != nil {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rformer/fair-app/internal/airgap"
 	"github.com/rformer/fair-app/internal/chartgate"
 	"github.com/rformer/fair-app/internal/installer"
 	"github.com/rformer/fair-app/internal/preflight"
@@ -88,9 +89,13 @@ type verified struct {
 	checks    *releasemanifest.Manifest // the manifest the checks compare with
 	chart     string                    // the chart archive's path
 	platforms *preflight.Platforms
-	// The digests the install records (install.begin_install).
-	manifestDigest, packageDigest string
+	// The digests the install records (install.begin_install); the
+	// component definition's from the signed package manifest (F-014 T-29).
+	manifestDigest, packageDigest, componentDefinitionDigest string
 }
+
+// componentDefinitionPath is the component definition in the package.
+const componentDefinitionPath = airgap.ComponentDefinitionPath
 
 func sha256File(p string) (string, error) {
 	b, err := os.ReadFile(p) // #nosec G304 -- a file of the verified package
@@ -138,6 +143,9 @@ func verifyPackage(pkg, keyFile string) (*verified, error) {
 			if v.platforms, err = preflight.ParsePlatforms(b); err != nil {
 				return nil, failed(exitRefused, installer.CodeRefused, err.Error())
 			}
+		}
+		if f.Path == componentDefinitionPath {
+			v.componentDefinitionDigest = f.SHA256
 		}
 		if path.Base(f.Path) == chartgate.ChartFile(m.Release) {
 			if v.chart != "" {

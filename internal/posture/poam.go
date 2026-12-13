@@ -186,7 +186,7 @@ func BuildPOAM(s ExportSnapshot) *oscal.Document {
 		},
 		LocalDefinitions: &oscal.POAMLocalDefs{Components: &[]oscal.SystemComponent{platformComponent()}},
 		PoamItems:        items,
-		BackMatter:       &oscal.BackMatter{Resources: &[]oscal.Resource{componentDefinitionResource()}},
+		BackMatter:       &oscal.BackMatter{Resources: &[]oscal.Resource{componentDefinitionResource(s.Release)}},
 	}
 	var obs []oscal.Observation
 	for _, o := range a.observations {

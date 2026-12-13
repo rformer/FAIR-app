@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -136,20 +137,47 @@ func testExists(root, ref string) bool {
 	if !ok {
 		return false
 	}
-	files, _ := filepath.Glob(filepath.Join(root, filepath.FromSlash(dir), "*_test.go"))
-	re := regexp.MustCompile(`(?m)^func ` + regexp.QuoteMeta(name) + `\(t \*testing\.T\)`)
+	return testNames(filepath.Join(root, filepath.FromSlash(dir)))[name]
+}
+
+var (
+	testNamesMu sync.Mutex
+	testNamesOf = map[string]map[string]bool{}
+	testFuncRE  = regexp.MustCompile(`(?m)^func (Test[A-Za-z0-9_]*)\(t \*testing\.T\)`)
+)
+
+// testNames is the set of test functions of a package directory, read once
+// per process (the statements name hundreds of tests in a few packages).
+func testNames(dir string) map[string]bool {
+	testNamesMu.Lock()
+	defer testNamesMu.Unlock()
+	if names, ok := testNamesOf[dir]; ok {
+		return names
+	}
+	names := map[string]bool{}
+	files, _ := filepath.Glob(filepath.Join(dir, "*_test.go"))
 	for _, f := range files {
-		if b, err := os.ReadFile(f); err == nil && re.Match(b) { // #nosec G304 -- the repository's own test files
-			return true
+		if b, err := os.ReadFile(f); err == nil { // #nosec G304 -- the repository's own test files
+			for _, m := range testFuncRE.FindAllSubmatch(b, -1) {
+				names[string(m[1])] = true
+			}
 		}
 	}
-	return false
+	testNamesOf[dir] = names
+	return names
 }
 
 // PlatformComponentUUID is the platform component's UUID: equal to
 // posture.PlatformComponentUUID (internal/posture TestPlatformComponentUUID),
 // which this package does not import (posture depends on the database).
 var PlatformComponentUUID = oscal.UUIDv5("urn:fair-app:posture:component/fair-platform")
+
+// ComponentDefinitionUUID is the UUID of a release's component definition
+// document: the posture exports name it (F-014 T-29, AC-46;
+// posture.ComponentDefinitionUUID is equal by test).
+func ComponentDefinitionUUID(version string) string {
+	return oscal.UUIDv5("urn:fair-app:compliance:component-definition:" + version)
+}
 
 // ComponentDefinition builds the OSCAL component definition of the
 // platform component (componentUUID) from the features' statements, with
@@ -187,7 +215,7 @@ func ComponentDefinition(componentUUID, version string, modified time.Time, feat
 		return strings.Compare(a.(map[string]any)["uuid"].(string), b.(map[string]any)["uuid"].(string))
 	})
 	doc := map[string]any{"component-definition": map[string]any{
-		"uuid": oscal.UUIDv5("urn:fair-app:compliance:component-definition:" + version),
+		"uuid": ComponentDefinitionUUID(version),
 		"metadata": map[string]any{
 			"title":         "FAIR Risk Platform component definition",
 			"last-modified": modified.UTC().Format(time.RFC3339),

@@ -1,0 +1,246 @@
+# The bundled dependencies' shared responsibilities (F-014 T-29; design
+# §3.13, OQ17). The platform component of the OSCAL component definition
+# does not include them in v1; they appear in the customer responsibility
+# matrix (releasegen responsibility-matrix), per control and mode, with
+# their hardening guidance. Checked by internal/compliance
+# (CheckDependencies): every directory of deploy/bundled listed once, each
+# control once per dependency, a responsibility for self-hosted and
+# air-gapped (bundled dependencies do not run in SaaS, whose managed
+# services F-012's statements cover), the customer's part wherever it is
+# not the provider's alone, hardening guidance always, and evidence (code
+# paths and "<package dir>:<test name>") that exists. A release refuses a
+# draft (AC-44).
+#
+# responsibility, per mode:
+#   provider  the platform as released meets it (its manifests, images
+#             and installer)
+#   shared    the platform provides the mechanism; the customer operates it
+#   customer  the customer meets it
+# brought: what the customer's own service must meet when the customer
+# brings it in place of the bundled one (the customer's part then).
+title: Bundled dependencies
+status: draft # awaiting sign-off by Robert Former
+dependencies:
+  - id: postgres
+    title: PostgreSQL (CloudNativePG)
+    bundled: deploy/bundled/postgres
+    brought: >-
+      PostgreSQL 16 or later reached only over TLS 1.2 or later with a
+      certificate the platform verifies, SCRAM-SHA-256 passwords, storage
+      encrypted at rest, point-in-time recovery, and FIPS-validated
+      cryptography (attested at install as attestations.postgres_fips);
+      the preflight dependency checks verify version, TLS and roles.
+    controls:
+      - id: sc-8
+        responsibility: { self-hosted: provider, air-gapped: provider }
+        statement: >-
+          The bundled cluster serves TLS 1.2 or later only, from the
+          installation's certificate, and its host-based rules refuse
+          every connection without TLS.
+        hardening: >-
+          Keep ssl_min_protocol_version at TLSv1.2 or later and the
+          hostnossl reject rules in place; rotate the server certificate
+          with the installation CA.
+        evidence:
+          code: [deploy/bundled/postgres/cluster.yaml]
+          tests: ["internal/fleet:TestBundledManifests", "internal/fleet:TestBundledChecks"]
+      - id: sc-28
+        responsibility: { self-hosted: shared, air-gapped: shared }
+        statement: >-
+          The bundled cluster keeps its data on the cluster's default
+          StorageClass with data checksums on; the preflight checks that
+          the class is encrypted or takes the administrator's attestation.
+        customer: >-
+          Provide an encrypted default StorageClass (or attest to the
+          encryption of the volumes) and protect the volume encryption
+          keys.
+        hardening: >-
+          Use a StorageClass backed by encrypted volumes with keys held
+          outside the cluster; size the volume from the audit storage quota
+          as the sizing guide says.
+        evidence:
+          code: [deploy/bundled/postgres/cluster.yaml, internal/preflight/deps_postgres.go]
+          tests: ["internal/fleet:TestBundledManifests", "internal/preflight:TestBundledDependencies"]
+      - id: ac-6
+        responsibility: { self-hosted: shared, air-gapped: shared }
+        statement: >-
+          The CloudNativePG operator runs namespace-scoped in fair-data with
+          a Role there only; its cluster-scoped residue (CRDs and read-only
+          objects) is applied by fairctl at install and is not held by the
+          running platform. The database owner is made NOLOGIN at once.
+        customer: >-
+          Restrict cluster-admin rights over fair-data and the CloudNativePG
+          CRDs to the administrators who install and upgrade the platform.
+        hardening: >-
+          Do not grant the operator cluster-wide write rights; review the
+          residue listed by fairctl after each upgrade.
+        evidence:
+          code: [deploy/bundled/postgres/operator.yaml, deploy/bundled/postgres/cluster]
+          tests: ["internal/fleet:TestBundledManifests"]
+  - id: nats
+    title: NATS JetStream
+    bundled: deploy/bundled/nats
+    brought: >-
+      NATS 2.10 or later with JetStream, TLS 1.2 or later from a
+      certificate the platform verifies, per-service credentials, and the
+      streams of deploy/k8s/nats-streams.yaml; the preflight checks TLS.
+    controls:
+      - id: sc-8
+        responsibility: { self-hosted: provider, air-gapped: provider }
+        statement: >-
+          The bundled servers accept clients and routes over TLS 1.2 or
+          later only, from the installation's certificate, with the Go FIPS
+          module.
+        hardening: >-
+          Keep TLS required on client and route listeners; do not expose
+          the NATS Service outside the cluster.
+        evidence:
+          code: [deploy/bundled/nats/nats.conf, deploy/bundled/nats/nats.yaml]
+          tests: ["internal/fleet:TestBundledManifests", "internal/fleet:TestBundledChecks"]
+      - id: sc-28
+        responsibility: { self-hosted: shared, air-gapped: shared }
+        statement: >-
+          JetStream data lives on one volume per server of the cluster's
+          default StorageClass, checked or attested as encrypted.
+        customer: >-
+          Provide an encrypted default StorageClass or attest to the
+          encryption of the volumes.
+        hardening: >-
+          Use encrypted volumes; the streams hold events, not the platform's
+          records of reference, but keep them inside the boundary.
+        evidence:
+          code: [deploy/bundled/nats/nats.yaml]
+          tests: ["internal/fleet:TestBundledManifests"]
+  - id: object-store
+    title: Object store (versitygw)
+    bundled: deploy/bundled/object-store
+    brought: >-
+      An S3-compatible store with versioning, compliance-mode Object Lock
+      and legal holds for the audit WORM copy, TLS 1.2 or later, and one
+      credential per bucket; hardware WORM or high availability needs a
+      brought store (ADR-020, D-OQ12).
+    controls:
+      - id: au-9
+        responsibility: { self-hosted: shared, air-gapped: shared }
+        statement: >-
+          The bundled store enforces versioning and compliance-mode Object
+          Lock on the audit WORM bucket in the gateway, with one account
+          per bucket and the root account given to no service. The lock is
+          enforced by the gateway, not against someone with access to the
+          volume.
+        customer: >-
+          Restrict access to the store's volume and node to the
+          administrators who operate it, back it up as the backup guide
+          says, and bring a store with hardware WORM where your policy
+          requires it.
+        hardening: >-
+          Keep the store's namespace free of other workloads; restrict
+          volume snapshots and node access; it is a single replica made
+          durable by backups.
+        evidence:
+          code: [deploy/bundled/object-store/versitygw.yaml, internal/objstore]
+          tests: ["internal/fleet:TestBundledManifests", "internal/objstore:TestContractWORM"]
+      - id: sc-8
+        responsibility: { self-hosted: provider, air-gapped: provider }
+        statement: >-
+          The bundled store serves TLS 1.2 or later only, from the
+          installation's certificate, with the Go FIPS module.
+        hardening: >-
+          Do not expose the store's Service outside the cluster.
+        evidence:
+          code: [deploy/bundled/object-store/versitygw.yaml]
+          tests: ["internal/fleet:TestBundledManifests", "internal/fleet:TestBundledChecks"]
+  - id: keycloak
+    title: Keycloak
+    bundled: deploy/bundled/keycloak
+    brought: >-
+      A SAML 2.0 or OpenID Connect identity provider giving multi-factor
+      evidence (phishing-resistant for privileged users), reached over TLS
+      1.2 or later, under the customer's account lifecycle (F-001).
+    controls:
+      - id: ia-2
+        responsibility: { self-hosted: shared, air-gapped: shared }
+        statement: >-
+          The bundled realm requires a smart card, or a password with a
+          security key or TOTP, and states the methods used in amr; the
+          platform enforces its multi-factor rules on every sign-in.
+        customer: >-
+          Enroll users' authenticators, manage their accounts and remove
+          them when they leave; keep TOTP off where phishing-resistant
+          authentication is required.
+        hardening: >-
+          Replace the temporary bootstrap administrator at once; keep the
+          realm's authentication flows as shipped; add the OCSP responders'
+          egress for smart cards.
+        evidence:
+          code: [deploy/bundled/keycloak/keycloak.yaml, deploy/keycloak/fair-realm.json]
+          tests: ["internal/authn:TestKeycloakRealm", "internal/authn:TestKeycloakEvidence"]
+      - id: sc-13
+        responsibility: { self-hosted: provider, air-gapped: provider }
+        statement: >-
+          The bundled Keycloak runs in FIPS strict mode with BC-FIPS, TLS
+          1.2 or later only, from a BCFKS key store.
+        hardening: >-
+          Do not switch the image to non-strict mode or add an HTTP
+          listener.
+        evidence:
+          code: [deploy/bundled/keycloak/keycloak.yaml]
+          tests: ["internal/fleet:TestBundledManifests", "internal/fleet:TestBundledChecks"]
+  - id: openbao
+    title: OpenBao
+    bundled: deploy/bundled/openbao
+    brought: >-
+      Vault or OpenBao reached over TLS 1.2 or later, with the platform's
+      roles bound to its ServiceAccounts and its KV and keys under the
+      customer's unseal and recovery procedures, or Kubernetes Secrets
+      encrypted at rest.
+    controls:
+      - id: sc-12
+        responsibility: { self-hosted: shared, air-gapped: shared }
+        statement: >-
+          The bundled OpenBao is initialized by fairctl with Shamir unseal
+          shares written to custodian files or with KMS auto-unseal; the
+          root token is held in memory only and revoked; each service's
+          agent reads only its own paths.
+        customer: >-
+          Keep the unseal shares with separate custodians (or protect the
+          KMS key), and run the unseal procedure after a restart.
+        hardening: >-
+          Store each custodian's share offline; never keep a root token;
+          keep the unauthenticated generate-root and rekey endpoints off.
+        evidence:
+          code: [deploy/bundled/openbao/openbao.hcl, internal/provision/baoinit.go]
+          tests: ["internal/provision:TestBundledOpenBaoShamir", "internal/fleet:TestBundledManifests"]
+      - id: ac-6
+        responsibility: { self-hosted: provider, air-gapped: provider }
+        statement: >-
+          The bundled OpenBao holds no Kubernetes rights: the agents'
+          tokens are validated offline with the cluster's issuer keys.
+        hardening: >-
+          Do not grant OpenBao TokenReview or other cluster rights.
+        evidence:
+          code: [deploy/bundled/openbao/openbao.yaml]
+          tests: ["internal/fleet:TestBundledManifests"]
+  - id: collector
+    title: OpenTelemetry Collector
+    bundled: deploy/bundled/collector
+    brought: >-
+      An OTLP receiver over TLS 1.2 or later inside the boundary, or the
+      audit trail's syslog or OTLP forwarding to the customer's SIEM.
+    controls:
+      - id: au-9
+        responsibility: { self-hosted: shared, air-gapped: shared }
+        statement: >-
+          The bundled collector receives telemetry over TLS and sends
+          nothing outside the installation; telemetry carries only the
+          allow-listed attributes and never the audit trail, which stays in
+          the platform's own integrity-protected trail.
+        customer: >-
+          Restrict who can scrape the collector's metrics (namespaces
+          labelled as metrics scrapers) and protect your monitoring stack.
+        hardening: >-
+          Label only your Prometheus namespace as a metrics scraper; keep
+          the collector's configuration as shipped.
+        evidence:
+          code: [deploy/bundled/collector/collector.yaml, deploy/observability/collector-selfhosted.yaml]
+          tests: ["internal/fleet:TestBundledManifests"]

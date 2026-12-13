@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rformer/fair-app/internal/compliance"
 	"github.com/rformer/fair-app/internal/profilepkg"
 	"github.com/rformer/fair-app/internal/releasemanifest"
 	"github.com/rformer/fair-app/internal/releaseverify"
@@ -24,6 +25,11 @@ import (
 // Platforms are the operating systems and architectures the package's
 // tools are built for (scripts/fairctl-dist.sh, audit-verify-dist.sh).
 var Platforms = []string{"linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64", "windows-amd64", "windows-arm64"}
+
+// ComponentDefinitionPath is the OSCAL component definition in the
+// package; installs record its digest (F-014 T-29, AC-46) and the posture
+// exports name it (posture.ComponentDefinitionPath, equal by test).
+const ComponentDefinitionPath = "compliance/component-definition.json"
 
 // Tools are the binaries tools/ holds for each platform:
 // <tool>-<release>-<os>-<arch>[.exe].
@@ -149,9 +155,12 @@ func Build(o BuildOptions) (*releaseverify.PackageManifest, error) {
 	for _, src := range slices.Sorted(maps.Keys(Content)) {
 		b.copy(filepath.Join(o.Root, filepath.FromSlash(src)), Content[src])
 	}
-	// compliance/: the component definition (the responsibility matrix
-	// joins it with design §3.13's task).
-	b.copy(filepath.Join(o.ReleaseDir, "component-definition.json"), "compliance/component-definition.json")
+	// compliance/: the component definition and the responsibility matrix
+	// (design §3.13, F-014 T-29).
+	b.copy(filepath.Join(o.ReleaseDir, "component-definition.json"), ComponentDefinitionPath)
+	for _, f := range compliance.MatrixFiles {
+		b.copy(filepath.Join(o.ReleaseDir, f), "compliance/"+f)
+	}
 	// docs/
 	for _, pat := range Docs {
 		fs, err := filepath.Glob(filepath.Join(o.Root, filepath.FromSlash(pat)))

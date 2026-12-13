@@ -14,7 +14,7 @@ F-014 T-10 (AC-01, AC-02, AC-04; design §3.1, D-OQ4). Each release ships one ai
 | `chart/fair-platform-<v>.tgz` | The chart the Zarf package holds, as a plain file (also published as `oci://ghcr.io/rformer/charts/fair-platform:<v>`) |
 | `tools/` | `fairctl`, `fair-audit-verify` and `releasegen`, each as `<tool>-<version>-<os>-<arch>[.exe]` for Linux, macOS and Windows on amd64 and arm64 |
 | `content/` | What the images embed, so an assessor can read it: `profiles/` (the signed profile packages and their manifest), `frameworks/shipped.json.gz`, `starter-library/starter.json`, `question-bank/questions.json` |
-| `compliance/` | `component-definition.json` (OSCAL). The responsibility matrix will join it with design §3.13's task. |
+| `compliance/` | `component-definition.json` (OSCAL) and the customer responsibility matrix `responsibility-matrix.json` (`fair.responsibility-matrix.v1`, [format](fair-responsibility-matrix-v1.md)), `.csv`, `.html` and `.pdf` (PDF/UA-1). |
 | `docs/` | `security/verify.md` (how to verify), the install guides, the package and decisions formats, fairctl's JSON schemas. The offline documentation site will join them with design §3.15's task. |
 | `notes/` | `<version>.md` for this release and for every release it upgrades from |
 | `platforms.json` | `fair.platforms.v1`: the supported Kubernetes versions (`kubernetes.minimum`, `tested`) and distributions, each verified by the install matrix in CI (`ci`) or by recorded runs (`recorded`) |

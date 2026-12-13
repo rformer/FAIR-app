@@ -220,10 +220,14 @@ func build(t *testing.T) *fixture {
 	releaseDir := filepath.Join(tmp, "release")
 	layout := filepath.Join(tmp, "zarf-build", "images")
 	files := map[string][]byte{
-		"component-definition.json": []byte(`{"component-definition": {}}`),
-		"manifest.json":             []byte(`{"packages": []}`),
-		"profile-x-1.0.0.json":      []byte(`{"profile": "x"}`),
-		"release-notes.md":          []byte("# FAIR v1.2.3\n"),
+		"component-definition.json":  []byte(`{"component-definition": {}}`),
+		"responsibility-matrix.json": []byte(`{"format": "fair.responsibility-matrix.v1"}`),
+		"responsibility-matrix.csv":  []byte("control\n"),
+		"responsibility-matrix.html": []byte("<!DOCTYPE html>\n"),
+		"responsibility-matrix.pdf":  []byte("%PDF-1.7\n"),
+		"manifest.json":              []byte(`{"packages": []}`),
+		"profile-x-1.0.0.json":       []byte(`{"profile": "x"}`),
+		"release-notes.md":           []byte("# FAIR v1.2.3\n"),
 	}
 	for _, f := range []string{"manifest.json", "profile-x-1.0.0.json"} {
 		files[f+".sig"] = sign(t, k, files[f])
@@ -317,7 +321,8 @@ func TestPackageContents(t *testing.T) {
 		"SHA256SUMS", "SHA256SUMS.sig", "package-manifest.json", "package-manifest.json.sig",
 		"content/profiles/manifest.json", "content/profiles/manifest.json.sig", "content/profiles/profile-x-1.0.0.json",
 		"content/frameworks/shipped.json.gz", "content/starter-library/starter.json", "content/question-bank/questions.json",
-		"compliance/component-definition.json",
+		"compliance/component-definition.json", "compliance/responsibility-matrix.json", "compliance/responsibility-matrix.csv",
+		"compliance/responsibility-matrix.html", "compliance/responsibility-matrix.pdf",
 		"docs/security/verify.md", "docs/formats/fair-airgap-package-v1.md", "docs/install/keys.md",
 		"notes/" + release + ".md", "notes/v1.1.0.md", "platforms.json",
 	}

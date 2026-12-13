@@ -44,6 +44,8 @@ type (
 	Link               = oscaltypes.Link
 	BackMatter         = oscaltypes.BackMatter
 	Resource           = oscaltypes.Resource
+	ResourceLink       = oscaltypes.ResourceLink
+	Hash               = oscaltypes.Hash
 	ImportAp           = oscaltypes.ImportAp
 	ReviewedControls   = oscaltypes.ReviewedControls
 	AssessedControls   = oscaltypes.AssessedControls

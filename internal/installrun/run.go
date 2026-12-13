@@ -378,6 +378,10 @@ type Release struct {
 	Release        string `json:"release"`
 	ManifestDigest string `json:"manifest_digest"` // SHA-256 of release-manifest.json
 	PackageDigest  string `json:"package_digest"`  // SHA-256 of package-manifest.json
+	// ComponentDefinitionDigest is the SHA-256 of the package's
+	// compliance/component-definition.json (F-014 T-29, AC-46): the
+	// posture exports reference it.
+	ComponentDefinitionDigest string `json:"component_definition_digest,omitempty"`
 }
 
 // Installation is the recorded installation (step 5).

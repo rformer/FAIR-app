@@ -11,7 +11,14 @@ package main
 //	    release key, checked against the key's public half.
 //	releasegen component-definition -version V -source-date EPOCH -out FILE
 //	    the OSCAL component definition from compliance/statements (every
-//	    feature's file, checked as the tests check it).
+//	    feature's file, checked as the tests check it; F-014 T-29: a
+//	    statements file not signed off, status approved, is refused).
+//	releasegen responsibility-matrix -component-definition FILE -out DIR
+//	    [-dir compliance/statements] [-dependencies compliance/dependencies.yaml]
+//	    the customer responsibility matrix (F-014 T-29, design §3.13) of that
+//	    component definition, which must be what the statements build, with
+//	    the bundled dependencies' responsibilities: responsibility-matrix
+//	    .json (fair.responsibility-matrix.v1), .csv, .html and .pdf (PDF/UA-1).
 
 import (
 	"context"
@@ -149,32 +156,61 @@ func componentDefinition(args []string) error {
 	if err != nil || secs <= 0 {
 		return errors.New("component-definition: -source-date (or SOURCE_DATE_EPOCH) must be the commit time")
 	}
-	files, err := filepath.Glob(filepath.Join(*dir, "F-*.yaml"))
+	// F-014 T-29 (AC-44): only signed-off statements that pass their checks.
+	all, err := compliance.LoadDir(*dir, ".", true)
 	if err != nil {
-		return err
-	}
-	slices.Sort(files)
-	var all []*compliance.Statements
-	for _, f := range files {
-		b, err := os.ReadFile(f) // #nosec G304 -- the repository's statements
-		if err != nil {
-			return err
-		}
-		s, err := compliance.Load(b)
-		if err != nil {
-			return fmt.Errorf("%s: %w", f, err)
-		}
-		if err := compliance.Check(s, "."); err != nil {
-			return fmt.Errorf("%s: %w", f, err)
-		}
-		all = append(all, s)
-	}
-	if len(all) == 0 {
-		return fmt.Errorf("component-definition: no statements in %s", *dir)
+		return fmt.Errorf("component-definition: %w", err)
 	}
 	b, err := compliance.ComponentDefinition(compliance.PlatformComponentUUID, *version, time.Unix(secs, 0).UTC(), all...)
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(*out, b, 0o644) // #nosec G306 G703 -- a public release artifact
+}
+
+func responsibilityMatrix(args []string) error {
+	fs := flag.NewFlagSet("responsibility-matrix", flag.ExitOnError)
+	cdFile := fs.String("component-definition", "", "the release's component definition (releasegen component-definition)")
+	dir := fs.String("dir", compliance.StatementsDir, "control implementation statements")
+	deps := fs.String("dependencies", compliance.DependenciesFile, "the bundled dependencies' responsibilities")
+	catalog := fs.String("catalog", compliance.CatalogFile, "the pinned control catalog (titles)")
+	out := fs.String("out", "", "output directory")
+	_ = fs.Parse(args)
+	if *cdFile == "" || *out == "" {
+		return errors.New("responsibility-matrix: -component-definition and -out are required")
+	}
+	cd, err := os.ReadFile(*cdFile) // #nosec G304 G703 -- release-pipeline input
+	if err != nil {
+		return err
+	}
+	all, err := compliance.LoadDir(*dir, ".", true)
+	if err != nil {
+		return fmt.Errorf("responsibility-matrix: %w", err)
+	}
+	d, err := compliance.ReadDependencies(*deps, ".", true)
+	if err != nil {
+		return fmt.Errorf("responsibility-matrix: %w", err)
+	}
+	titles, err := compliance.CatalogTitles(*catalog)
+	if err != nil {
+		return err
+	}
+	m, err := compliance.BuildMatrix(cd, all, d, titles)
+	if err != nil {
+		return fmt.Errorf("responsibility-matrix: %w", err)
+	}
+	files, err := m.Files()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(*out, 0o750); err != nil {
+		return err
+	}
+	for _, n := range compliance.MatrixFiles {
+		if err := os.WriteFile(filepath.Join(*out, n), files[n], 0o644); err != nil { // #nosec G306 G703 -- public release artifacts
+			return err
+		}
+	}
+	fmt.Fprintf(os.Stderr, "responsibility matrix: %d controls\n", len(m.Controls))
+	return nil
 }

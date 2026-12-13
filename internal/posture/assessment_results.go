@@ -54,6 +54,18 @@ type ExportSnapshot struct {
 	// DeploymentExceptions are the open preflight overrides (F-014 T-16):
 	// active, or expired while their re-check has not passed.
 	DeploymentExceptions []SnapshotDeploymentException `json:"deployment_exceptions,omitempty"`
+	// Release is the release the installation runs (F-014 T-29, AC-46):
+	// its version and component definition digest, from install.release;
+	// absent before an installation recorded one.
+	Release *SnapshotRelease `json:"release,omitempty"`
+}
+
+// SnapshotRelease is the running release (install.running_release()).
+type SnapshotRelease struct {
+	Version string `json:"version"`
+	// ComponentDefinitionDigest is the SHA-256 of the release's
+	// component-definition.json; empty when the install did not record one.
+	ComponentDefinitionDigest string `json:"component_definition_digest,omitempty"`
 }
 
 // SnapshotDeploymentException is an open deployment exception (F-014 T-16;
@@ -245,6 +257,18 @@ func LoadExportSnapshot(ctx context.Context, db *pgxpool.Pool) (ExportSnapshot, 
 	for _, a := range as {
 		s.Checks = append(s.Checks, SnapshotCheck{a.CheckID, a.Title, a.Controls, a.Assessed, a.Reason})
 	}
+	// F-014 T-29 (AC-46): the running release and its component definition.
+	var rel []byte
+	if err := tx.QueryRow(ctx, "SELECT install.running_release()").Scan(&rel); err != nil {
+		return s, mapErr(err)
+	}
+	if rel != nil {
+		var r SnapshotRelease
+		if err := json.Unmarshal(rel, &r); err != nil {
+			return s, err
+		}
+		s.Release = &r
+	}
 	os, err := Observations(ctx, tx)
 	if err != nil {
 		return s, err
@@ -351,7 +375,7 @@ func BuildAssessmentResults(s ExportSnapshot) *oscal.Document {
 					"every 15 minutes when Kubernetes access is granted (deployment drift).",
 				Props: ptr(props("fair-profile", profile)),
 			},
-			componentDefinitionResource(),
+			componentDefinitionResource(s.Release),
 		}},
 	}}
 }
@@ -601,12 +625,42 @@ func platformComponent() oscal.SystemComponent {
 
 var componentDefinitionUUID = uuidV5("component-definition/fair-platform")
 
-func componentDefinitionResource() oscal.Resource {
-	return oscal.Resource{
+// ComponentDefinitionUUID is the UUID of a release's component definition
+// document, equal to compliance.ComponentDefinitionUUID (which this
+// package does not import; TestExportsReferenceComponentDefinition).
+func ComponentDefinitionUUID(version string) string {
+	return oscal.UUIDv5("urn:fair-app:compliance:component-definition:" + version)
+}
+
+// ComponentDefinitionPath is where a release carries its component
+// definition: compliance/ of the air-gap package (the GitHub release has it
+// as component-definition.json).
+const ComponentDefinitionPath = "compliance/component-definition.json"
+
+// componentDefinitionResource is the back-matter resource for the
+// component definition of the running release (F-014 T-29, AC-46): the
+// release version and the document's UUID as properties, and an rlink to
+// the release's file with its SHA-256, so the export resolves to the one
+// published document. Without a recorded release it names the component
+// only.
+func componentDefinitionResource(rel *SnapshotRelease) oscal.Resource {
+	r := oscal.Resource{
 		UUID:        componentDefinitionUUID,
 		Title:       "FAIR Risk Platform component definition",
 		Description: "The platform's OSCAL component definition (F-014), defining component " + PlatformComponentUUID + ".",
 	}
+	if rel == nil || rel.Version == "" {
+		return r
+	}
+	r.Title += ", release " + rel.Version
+	r.Description = "The OSCAL component definition of FAIR Risk Platform release " + rel.Version + " (F-014), defining component " +
+		PlatformComponentUUID + "."
+	r.Props = ptr(props("fair-release", rel.Version, "fair-component-definition-uuid", ComponentDefinitionUUID(rel.Version)))
+	if rel.ComponentDefinitionDigest != "" {
+		r.Rlinks = &[]oscal.ResourceLink{{Href: ComponentDefinitionPath, MediaType: "application/json",
+			Hashes: &[]oscal.Hash{{Algorithm: "SHA-256", Value: rel.ComponentDefinitionDigest}}}}
+	}
+	return r
 }
 
 // props builds name/value pairs into properties in the FAIR namespace,
