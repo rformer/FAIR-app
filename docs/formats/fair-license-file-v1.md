@@ -37,6 +37,7 @@ The first failing check refuses the licence with its reason (recorded as `licens
 | `other_installation` | `installation_id` is not the recorded installation's (once one is recorded) |
 | `mode_not_permitted` | the installation's deployment mode is not in `modes` |
 | `not_yet_valid` | the clock is before `not_before` |
+| `shorter` | a SaaS instance's renewal ends before the licence it has (the fleet's migration Job never shortens the term, F-014 T-34b) |
 
 A licence past `not_after` verifies: what its dates mean (expiring, grace, limited) is the licence's state (T-21).
 

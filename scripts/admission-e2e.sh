@@ -190,6 +190,12 @@ kind: ConfigMap
 metadata: { name: e2e-addons-config, namespace: fair-platform }
 data: { region: "${FAIR_REGION}" }
 EOF
+# F-014 T-34b: the instance's licence directory (a stand-in licence; the
+# stand-in migration Job reads nothing).
+mkdir -p "$TMP/fleet/instances/e2e/license"
+cp deploy/fleet/instances/example/license/kustomization.yaml "$TMP/fleet/instances/e2e/license/"
+cp deploy/fleet/instances/example/preflight.yaml "$TMP/fleet/instances/e2e/preflight.yaml"
+echo '{}' > "$TMP/fleet/instances/e2e/license.json"
 flux push artifact "oci://$REG/fair-e2e/fleet:e2e" --path=/work/fleet --source=https://example.invalid/fleet \
   --revision="main@sha1:0000000000000000000000000000000000000004" --reproducible --insecure-registry >/dev/null 2>&1
 mkdir -p "$TMP/fleet/instances/e2e"
@@ -214,9 +220,12 @@ patches:
       - { op: add, path: /spec/insecure, value: true }
       - { op: replace, path: /spec/interval, value: 1m }
   # The fleet repository: an OCI artifact here, the instance's Git source in SaaS.
-  - target: { kind: Kustomization, name: "fair-addons|fair-policy|fair-addons-config" }
+  - target: { kind: Kustomization, name: "fair-addons|fair-policy|fair-addons-config|fair-license" }
     patch: |
       - { op: replace, path: /spec/sourceRef, value: { kind: OCIRepository, name: flux-system } }
+  - target: { kind: Kustomization, name: fair-license }
+    patch: |
+      - { op: replace, path: /spec/path, value: ./instances/e2e/license }
   - target: { kind: Kustomization }
     patch: |
       - { op: replace, path: /spec/interval, value: 1m }
@@ -252,7 +261,7 @@ done
 echo "== the instance (deploy/fleet/flux, release-key, policy, addons)"
 $K kustomize "$TMP/fleet/instances/e2e" > "$TMP/instance.yaml"
 $K apply -f "$TMP/instance.yaml" >/dev/null
-for k in fair-addons fair-policy fair-namespaces fair-addons-config fair-secrets fair-migrate fair-platform fair-observability; do
+for k in fair-addons fair-policy fair-namespaces fair-addons-config fair-secrets fair-license fair-migrate fair-platform fair-observability; do
   if wait_ready kustomization "$k" 600s >/dev/null 2>&1; then pass "Flux reconciled $k"; else
     bad "Flux did not reconcile $k"
     $K -n flux-system get kustomization "$k" -o jsonpath='{.status.conditions}'; echo

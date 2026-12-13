@@ -39,6 +39,12 @@ done
 for d in flux release-key addons addons-config policy instances/example; do
   kubectl kustomize "deploy/fleet/$d" > "$TMP/built/fleet-${d//\//-}.yaml"
 done
+# F-014 T-34b: the instance's licence and decisions as the migration Job's
+# ConfigMap (instances/<id>/license reads its parent's files), over a copy
+# of the example with a stand-in licence.
+cp -r deploy/fleet/instances/example "$TMP/example"
+echo '{}' > "$TMP/example/license.json"
+kubectl kustomize --load-restrictor LoadRestrictionsNone "$TMP/example/license" > "$TMP/built/fleet-instances-example-license.yaml"
 # F-014 T-08: the chart's bundled dependencies (deploy/bundled; their
 # configMapGenerators read deploy/keycloak and deploy/observability) and the
 # CloudNativePG operator's cluster-scoped objects fairctl applies, against

@@ -16,6 +16,7 @@ import (
 	"github.com/rformer/fair-app/internal/authn/breakglass"
 	"github.com/rformer/fair-app/internal/dbbootstrap"
 	"github.com/rformer/fair-app/internal/install"
+	"github.com/rformer/fair-app/internal/installdb"
 	"github.com/rformer/fair-app/internal/installer"
 	"github.com/rformer/fair-app/internal/keys"
 	"github.com/rformer/fair-app/internal/migrate/shipped"
@@ -158,15 +159,9 @@ func (Record) Run(ctx context.Context, r *Run) error {
 	}, "record:")
 }
 
-// asOwner runs f in a transaction as fair_owner (the installer's role, as
-// `iam migrate` and `risk currency set` take it).
+// asOwner runs f in a transaction as fair_owner (installdb.AsOwner).
 func asOwner(ctx context.Context, conn *pgx.Conn, f func(tx pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SET LOCAL ROLE fair_owner"); err != nil {
-			return err
-		}
-		return f(tx)
-	})
+	return installdb.AsOwner(ctx, conn, f)
 }
 
 func recordInstallation(ctx context.Context, conn *pgx.Conn, _ audit.Emitter, r *Run) error {
@@ -180,11 +175,8 @@ func recordInstallation(ctx context.Context, conn *pgx.Conn, _ audit.Emitter, r 
 	if err != nil {
 		return err
 	}
-	rel := r.Facts.Release
-	var id string
-	if err := conn.QueryRow(ctx, "SELECT install.begin_install($1, $2, $3, $4, $5, $6, $7, $8)::text", lic.InstallationID, lic.CustomerID,
-		r.Decisions.Mode, rel.Release, rel.ManifestDigest, nullable(rel.PackageDigest), nullable(rel.ComponentDefinitionDigest),
-		r.operator()).Scan(&id); err != nil {
+	id, err := installdb.BeginInstall(ctx, conn, lic.InstallationID, lic.CustomerID, r.Decisions.Mode, *r.Facts.Release, r.operator())
+	if err != nil {
 		return err
 	}
 	st, err := install.StoreAsOperator(ctx, conn, lic.Verified, r.operator(), "")
@@ -198,10 +190,7 @@ func recordInstallation(ctx context.Context, conn *pgx.Conn, _ audit.Emitter, r 
 }
 
 func recordMode(ctx context.Context, conn *pgx.Conn, _ audit.Emitter, r *Run) error {
-	return asOwner(ctx, conn, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, "SELECT posture.set_deployment_mode($1)", r.Decisions.Mode)
-		return err
-	})
+	return installdb.SetMode(ctx, conn, r.Decisions.Mode)
 }
 
 func recordMACKey(ctx context.Context, conn *pgx.Conn, _ audit.Emitter, r *Run) error {
@@ -215,23 +204,11 @@ func recordMACKey(ctx context.Context, conn *pgx.Conn, _ audit.Emitter, r *Run) 
 // recordSeed seeds the chosen profile once; a seed of the same profile is
 // accepted (resume), another refused.
 func recordSeed(ctx context.Context, conn *pgx.Conn, em audit.Emitter, r *Run) error {
-	return asOwner(ctx, conn, func(tx pgx.Tx) error {
-		var profile, version string
-		err := tx.QueryRow(ctx, "SELECT profile_id, version FROM posture.seeded_profile()").Scan(&profile, &version)
-		switch {
-		case err == nil && profile == r.Decisions.Profile:
-			return nil
-		case err == nil:
-			return fmt.Errorf("posture is seeded with %s, not %s", profile, r.Decisions.Profile)
-		case !errors.Is(err, pgx.ErrNoRows):
-			return err
-		}
-		s, err := posture.SeedTx(ctx, tx, em, r.actor(), r.Decisions.Profile, "")
-		if err == nil {
-			r.say("posture seeded: %s %s (%d settings)", s.Profile, s.Version, s.Settings)
-		}
-		return err
-	})
+	s, err := installdb.SeedProfile(ctx, conn, em, r.actor(), r.Decisions.Profile)
+	if err == nil && s != nil {
+		r.say("posture seeded: %s %s (%d settings)", s.Profile, s.Version, s.Settings)
+	}
+	return err
 }
 
 // recordCurrency sets the currency once; the same again is accepted,
@@ -556,12 +533,7 @@ func recordPreflightRuns(ctx context.Context, conn *pgx.Conn, _ audit.Emitter, r
 	return r.AddFact(FactExceptions, exc)
 }
 
-func nullable(s string) *string {
-	if strings.TrimSpace(s) == "" {
-		return nil
-	}
-	return &s
-}
+func nullable(s string) *string { return installdb.Nullable(s) }
 
 // Events is step 9: the install log's events, replayed into the trail
 // through install.submit_events (each keeps its id and time: a replay

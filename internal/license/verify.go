@@ -27,11 +27,14 @@ const (
 	ReasonOtherInstallation Reason = "other_installation" // issued for another installation
 	ReasonModeNotPermitted  Reason = "mode_not_permitted" // the deployment mode is not among its modes
 	ReasonNotYetValid       Reason = "not_yet_valid"      // not_before not reached
+	// ReasonShorter: a SaaS renewal ending before the installed licence
+	// (the fleet's migration Job never shortens the term; F-014 T-34b).
+	ReasonShorter Reason = "shorter"
 )
 
 // Reasons lists every refusal reason.
 var Reasons = []Reason{ReasonMalformed, ReasonUnsigned, ReasonUnknownKey, ReasonKeyNotValid, ReasonSignature,
-	ReasonInvalid, ReasonOtherInstallation, ReasonModeNotPermitted, ReasonNotYetValid}
+	ReasonInvalid, ReasonOtherInstallation, ReasonModeNotPermitted, ReasonNotYetValid, ReasonShorter}
 
 // Refusal is a refused licence. Its message names the reason and what was
 // compared; it never carries the file, the signature or the customer's

@@ -62,3 +62,26 @@ spec:
   postBuild:
     substituteFrom:
       - { kind: ConfigMap, name: fair-instance }
+---
+# F-014 T-34b (OQ16; design §3.18): the instance's licence and SaaS
+# decisions (instances/<id>/license.json and preflight.yaml in the fleet
+# repository) as the ConfigMap fair-platform/iam-migrate-saas, which the
+# migration Job reads (release.yaml, fair-migrate). The instance overlay
+# sets the path (deploy/fleet/instances/example). No post-build
+# substitution: the files are delivered exactly as signed and reviewed.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: fair-license
+  namespace: flux-system
+  labels: { app.kubernetes.io/part-of: fair-platform }
+spec:
+  dependsOn:
+    - name: fair-namespaces
+  sourceRef: { kind: GitRepository, name: flux-system }
+  path: ./instances/REPLACE_WITH_INSTANCE/license
+  interval: 10m
+  retryInterval: 2m
+  timeout: 5m
+  prune: true
+  wait: true

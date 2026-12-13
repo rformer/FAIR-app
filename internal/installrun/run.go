@@ -33,6 +33,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/rformer/fair-app/internal/installdb"
 	"github.com/rformer/fair-app/internal/installer"
 	"github.com/rformer/fair-app/internal/license"
 	"github.com/rformer/fair-app/internal/migrate"
@@ -373,16 +374,9 @@ type DecisionsFile struct {
 	Digest string `json:"digest"` // SHA-256 of the file
 }
 
-// Release is the verified release (step 1).
-type Release struct {
-	Release        string `json:"release"`
-	ManifestDigest string `json:"manifest_digest"` // SHA-256 of release-manifest.json
-	PackageDigest  string `json:"package_digest"`  // SHA-256 of package-manifest.json
-	// ComponentDefinitionDigest is the SHA-256 of the package's
-	// compliance/component-definition.json (F-014 T-29, AC-46): the
-	// posture exports reference it.
-	ComponentDefinitionDigest string `json:"component_definition_digest,omitempty"`
-}
+// Release is the verified release (step 1); installdb's, which the SaaS
+// migration Job records too (F-014 T-34b).
+type Release = installdb.Release
 
 // Installation is the recorded installation (step 5).
 type Installation struct {

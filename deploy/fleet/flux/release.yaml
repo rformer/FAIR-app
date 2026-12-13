@@ -7,7 +7,10 @@
 #   fair-namespaces                namespaces, default-deny, admission label
 #   fair-addons-config (fleet.yaml) issuer, External Secrets' account, ingress
 #   fair-secrets                   keys, database passwords, certificates
-#   fair-migrate                   the iam migration Job must succeed
+#   fair-license (fleet.yaml)      the instance's licence and decisions
+#   fair-migrate                   the iam migration Job must succeed; it
+#                                  records the installation and its licence
+#                                  (F-014 T-34b)
 #   fair-platform                  the services
 #   fair-observability             the Collector and its log agent
 #
@@ -76,6 +79,7 @@ metadata:
 spec:
   dependsOn:
     - name: fair-secrets
+    - name: fair-license
   sourceRef: { kind: OCIRepository, name: fair-release }
   path: ./migrate
   interval: 10m
@@ -90,6 +94,44 @@ spec:
   postBuild:
     substituteFrom:
       - { kind: ConfigMap, name: fair-instance }
+  patches:
+    # F-014 T-34b (OQ16; design §3.18): SaaS runs no fairctl install. The
+    # Job (FAIR_DEPLOYMENT_MODE saas) records the installation on its first
+    # run, as fairctl install's step 5 does (installation
+    # license.SaaSInstallationID(FAIR_INSTANCE), the licence, mode, MAC key,
+    # the decisions' profile seeded), and installs the instance's licence
+    # or its renewal on every later run, never a shorter one; the licence
+    # is verified with the release's licence keys before the database
+    # stores it. The licence and decisions come from fair-license
+    # (fleet.yaml), the release from the artifact's iam-migrate-release
+    # (releasegen fleet -manifest). A missing one fails the Job (optional
+    # here only so that the Job, not the API server, reports it). A renewal
+    # merged between releases is installed by the next Job: the next
+    # release, or the Job deleted by an operator (Flux creates it again).
+    - target: { kind: Job, name: iam-migrate }
+      patch: |
+        apiVersion: batch/v1
+        kind: Job
+        metadata:
+          name: iam-migrate
+        spec:
+          template:
+            spec:
+              containers:
+                - name: migrate
+                  env:
+                    - { name: FAIR_INSTANCE, value: "${FAIR_INSTANCE}" }
+                    - { name: FAIR_SAAS_LICENSE_FILE, value: /saas/license.json }
+                    - { name: FAIR_SAAS_DECISIONS_FILE, value: /saas/decisions.yaml }
+                    - name: FAIR_RELEASE
+                      valueFrom: { configMapKeyRef: { name: iam-migrate-release, key: release, optional: true } }
+                    - name: FAIR_RELEASE_MANIFEST_SHA256
+                      valueFrom: { configMapKeyRef: { name: iam-migrate-release, key: manifest_sha256, optional: true } }
+                  volumeMounts:
+                    - { name: saas, mountPath: /saas, readOnly: true }
+              volumes:
+                - name: saas
+                  configMap: { name: iam-migrate-saas, defaultMode: 0440, optional: true }
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization

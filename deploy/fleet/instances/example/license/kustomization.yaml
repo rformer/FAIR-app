@@ -1,0 +1,21 @@
+# F-014 T-34b (OQ16; design §3.18): the instance's licence (license.json,
+# written by fleetctl license and verified by fleetctl merge-check) and its
+# SaaS decisions (preflight.yaml: mode saas, the profile and operator) as
+# the ConfigMap the iam-migrate Job reads (deploy/fleet/flux/release.yaml,
+# fair-migrate), reconciled by the Flux Kustomization fair-license
+# (deploy/fleet/flux/fleet.yaml), whose path the instance overlay sets.
+# Neither file holds a secret. The files are the instance directory's
+# (Flux builds without kustomize's load restrictions, inside the fleet
+# repository; build it locally with --load-restrictor LoadRestrictionsNone).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+generatorOptions:
+  disableNameSuffixHash: true # the Job names it
+configMapGenerator:
+  - name: iam-migrate-saas
+    namespace: fair-platform
+    options:
+      labels: { app.kubernetes.io/name: iam-migrate, app.kubernetes.io/part-of: fair-platform }
+    files:
+      - license.json=../license.json
+      - decisions.yaml=../preflight.yaml

@@ -197,6 +197,12 @@ spec:
             - { name: PGSSLMODE, value: verify-full }
             - { name: PGSSLROOTCERT, value: /db-ca/ca.crt }
             - { name: FAIR_MIGRATOR_PASSWORD_FILE, value: /secrets/migrator/password }
+            # F-014 T-34b: in mode saas the fleet's patch (deploy/fleet/flux/
+            # release.yaml, fair-migrate) delivers the instance's licence and
+            # decisions; iam migrate then records the installation on the
+            # first run and installs the licence or its renewal. Other modes
+            # record it with fairctl install.
+            - { name: FAIR_DEPLOYMENT_MODE, value: self-hosted } # saas or air-gapped as installed (ADR-005)
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

@@ -30,3 +30,8 @@ patches:
   - target: { kind: Alert, name: fair-deployments }
     patch: |
       - { op: replace, path: /spec/eventMetadata/instance, value: example }
+  # The instance's licence and SaaS decisions for the migration Job
+  # (F-014 T-34b; license/kustomization.yaml).
+  - target: { kind: Kustomization, name: fair-license }
+    patch: |
+      - { op: replace, path: /spec/path, value: ./instances/example/license }

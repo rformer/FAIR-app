@@ -333,6 +333,7 @@ func TestFluxObjects(t *testing.T) {
 		"fair-migrate":       "fair-secrets",
 		"fair-platform":      "fair-migrate",
 		"fair-observability": "fair-secrets",
+		"fair-license":       "fair-namespaces", // F-014 T-34b
 	}
 	release := map[string]bool{"fair-namespaces": true, "fair-secrets": true, "fair-migrate": true, "fair-platform": true, "fair-observability": true}
 	n := 0
@@ -355,6 +356,12 @@ func TestFluxObjects(t *testing.T) {
 		ref := dig(d, "spec", "sourceRef", "name")
 		if release[name] != (ref == "fair-release") {
 			t.Errorf("%s: source %v", name, ref)
+		}
+		if name == "fair-license" { // the licence and decisions as signed and reviewed (TestSaaSLicenseDelivery)
+			if dig(d, "spec", "postBuild") != nil {
+				t.Errorf("%s substitutes", name)
+			}
+			continue
 		}
 		if subs := asList(dig(d, "spec", "postBuild", "substituteFrom")); len(subs) != 1 || dig(subs[0], "name") != "fair-instance" {
 			t.Errorf("%s: substitutes from %v", name, subs)

@@ -266,7 +266,7 @@ jobs:
           STAGING: ${{ needs.plan.outputs.staging }}
           RELEASE: ${{ needs.plan.outputs.release }}
         run: |
-          go run ./cmd/releasegen fleet -release "$VERSION" -images release/images.json -mirror-prefix "$RELEASE/mirror" -out "$RUNNER_TEMP/fleet"
+          go run ./cmd/releasegen fleet -release "$VERSION" -images release/images.json -mirror-prefix "$RELEASE/mirror" -manifest release/release-manifest.json -out "$RUNNER_TEMP/fleet"
           tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner \
             -C "$RUNNER_TEMP/fleet" -czf "release/fair-fleet-$VERSION.tar.gz" .
           out="$(docker run --rm -v "$RUNNER_TEMP/fleet:/fleet:ro" "$FLUX_CLI_IMAGE" push artifact \

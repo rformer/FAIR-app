@@ -245,6 +245,7 @@ func run(args []string) error {
 		obs := fs.String("observability", "deploy/observability", "Collector configurations and objects (\"\": none)")
 		third := fs.String("third-party", "deploy/third-party-images.json", "third-party images (\"\": none)")
 		mirrorPrefix := fs.String("mirror-prefix", "", "where the release mirrors them: <release repository>/mirror")
+		manifest := fs.String("manifest", "", "the release manifest (release-manifest.json): its digest names the release for the SaaS installation record (\"\": none)")
 		out := fs.String("out", "", "output directory (must not exist)")
 		_ = fs.Parse(args[1:])
 		b, err := os.ReadFile(*images) // #nosec G304 G703 -- release-pipeline operator input
@@ -256,6 +257,11 @@ func run(args []string) error {
 			return fmt.Errorf("%s: %w", *images, err)
 		}
 		o := fleet.Options{Release: *release, Images: imgs, Deploy: *deploy, Keys: *keys, Observability: *obs}
+		if *manifest != "" {
+			if o.ManifestDigest, err = fleet.ManifestDigest(*manifest); err != nil {
+				return err
+			}
+		}
 		if *third != "" {
 			l, err := fleet.LoadThirdParty(*third)
 			if err != nil {

@@ -4,10 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 
 	"github.com/rformer/fair-app/internal/install"
+	"github.com/rformer/fair-app/internal/installdb"
 	"github.com/rformer/fair-app/internal/license"
 )
 
@@ -47,16 +46,7 @@ func readLicenseFile(path string) ([]byte, error) {
 	if path == "" {
 		return nil, errors.New("the decisions file names no license_file")
 	}
-	fh, err := os.Open(path) // #nosec G304 -- the operator's licence file, named in the decisions
-	if err != nil {
-		return nil, fmt.Errorf("the licence file: %w", err)
-	}
-	defer func() { _ = fh.Close() }()
-	b, err := io.ReadAll(io.LimitReader(fh, license.MaxFileSize+1))
-	if err != nil {
-		return nil, fmt.Errorf("the licence file: %w", err)
-	}
-	return b, nil
+	return installdb.ReadLicenseFile(path)
 }
 
 // ReadLicenseFile reads a licence file (fairctl license install).

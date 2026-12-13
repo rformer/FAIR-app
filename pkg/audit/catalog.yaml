@@ -796,6 +796,12 @@ events:
     requires: [target]
     attributes: [from_step]
     description: "An interrupted install was resumed from the first step not done (F-014 T-18a, AC-12)"
+  - type: install.saas_recorded
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [installation_id, instance, release, release_id]
+    description: "A SaaS instance's installation was recorded by the fleet's migration Job (mode saas, the instance's installation, its licence, MAC key and seed) and opened (F-014 T-34b, OQ16)"
   - type: integration.changed
     category: configuration
     severities: [high]
@@ -957,7 +963,7 @@ events:
     severities: [high]
     requires: [target]
     attributes: [reason_code]
-    description: "A licence file was refused (unsigned, altered, another key, installation or mode, not yet valid), with the reason, never the file (F-014 T-21, AC-23, AC-28)"
+    description: "A licence file was refused (unsigned, altered, another key, installation or mode, not yet valid, or a SaaS renewal shorter than the installed licence), with the reason, never the file (F-014 T-21, T-34b, AC-23, AC-28)"
   - type: license.replaced
     category: configuration
     severities: [high]

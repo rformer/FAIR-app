@@ -10,7 +10,10 @@
 //	namespaces/     every Namespace and each namespace's default-deny policy
 //	secrets/        the SaaS key store's ExternalSecrets and the services'
 //	                certificates (deploy/k8s/keys/saas)
-//	migrate/        the iam migration Job, its ServiceAccount and egress
+//	migrate/        the iam migration Job, its ServiceAccount and egress,
+//	                and (Options.ManifestDigest) the ConfigMap
+//	                iam-migrate-release naming the release for the SaaS
+//	                installation record (F-014 T-34b)
 //	platform/       every other object of deploy/k8s (but ExcludedKinds), with the key mounts of
 //	                deploy/k8s/keys/secret-mounts.yaml as patches
 //	observability/  the Collector and its log agent (deploy/observability)
@@ -101,7 +104,17 @@ type Options struct {
 	// Mirror maps each third-party image, as the manifests name it, to the
 	// release-key-signed copy the release runs (ThirdPartyList.Mirror).
 	Mirror map[string]string
+	// ManifestDigest is the SHA-256 of the release's signed
+	// release-manifest.json ("" for none). With it the migrate directory
+	// holds the ConfigMap MigrateReleaseConfigMap (release and
+	// manifest_sha256), which a SaaS instance's migration Job records with
+	// the installation (F-014 T-34b; deploy/fleet/flux/release.yaml).
+	ManifestDigest string
 }
+
+// MigrateReleaseConfigMap names the release for the SaaS migration Job:
+// keys release and manifest_sha256 (F-014 T-34b).
+const MigrateReleaseConfigMap = "iam-migrate-release"
 
 // Release is release.json.
 type Release struct {
@@ -118,6 +131,7 @@ var (
 	imageRE       = regexp.MustCompile(`ghcr\.io/rformer/fair-([a-z0-9-]+):REPLACE_WITH_DIGEST`)
 	placeholderRE = regexp.MustCompile(`REPLACE_WITH_[A-Z_]+`)
 	digestRE      = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
+	sha256RE      = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	ttlRE         = regexp.MustCompile(`(?m)^\s*ttlSecondsAfterFinished:.*\n`)
 	// A placeholder in a flow mapping ("{ name: X, value: REPLACE_WITH_Y }")
 	// is quoted first: a plain scalar there cannot hold the variable's braces.
@@ -193,6 +207,19 @@ func Render(o Options, out string) error {
 	a, err := build(o, false)
 	if err != nil {
 		return err
+	}
+	if o.ManifestDigest != "" {
+		if !sha256RE.MatchString(o.ManifestDigest) {
+			return fmt.Errorf("fleet: manifest digest %q is not a hex SHA-256", o.ManifestDigest)
+		}
+		cm, err := yaml.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+			"metadata": map[string]any{"name": MigrateReleaseConfigMap, "namespace": "fair-platform",
+				"labels": map[string]any{"app.kubernetes.io/name": "iam-migrate", "app.kubernetes.io/part-of": "fair-platform"}},
+			"data": map[string]any{"release": o.Release, "manifest_sha256": o.ManifestDigest}})
+		if err != nil {
+			return err
+		}
+		a.add(DirMigrate, MigrateReleaseConfigMap+".yaml", []srcDoc{{"releasegen", "# F-014 T-34b: the release, for the SaaS installation record (iam migrate).\n" + string(cm)}})
 	}
 	if err := os.MkdirAll(out, 0o755); err != nil { // #nosec G301 -- a public release artifact
 		return err
