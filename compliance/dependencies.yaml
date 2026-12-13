@@ -19,7 +19,7 @@
 # brought: what the customer's own service must meet when the customer
 # brings it in place of the bundled one (the customer's part then).
 title: Bundled dependencies
-status: draft # awaiting sign-off by Robert Former
+status: approved # signed off by Robert Former 2026-12-13
 dependencies:
   - id: postgres
     title: PostgreSQL (CloudNativePG)

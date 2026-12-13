@@ -1,5 +1,5 @@
 # ADR-011 Audit trail integrity: a hash chain with signed Merkle segment checkpoints
-Status: Accepted (Robert Former, 2026-11-04; F-002 design D1, T-01). Amendment 1 (declared restore gaps, F-014 T-27) Proposed, pending acceptance by Robert Former.
+Status: Accepted (Robert Former, 2026-11-04; F-002 design D1, T-01). Amendment 1 (declared restore gaps, F-014 T-27) accepted by Robert Former 2026-12-13.
 Date: 2026-11-04
 
 ## Context
@@ -36,7 +36,7 @@ Records are hash-chained, and every 15 minutes the chain is cut into a **segment
 - The format is versioned (`v: 1`, `fair-audit-v1`). A change of algorithm means a new version with a new genesis. Records already written keep their version.
 
 ## Amendment 1 (2026-12-12, F-014 T-27; F-014 design §3.12, D-OQ15): declared restore gaps
-Status: Proposed, pending acceptance by Robert Former.
+Status: Accepted (Robert Former, 2026-12-13).
 
 **Context.** A restore to an earlier point (F-014 AC-39, ADR-022) returns the trail to a head behind checkpoints already copied outside the platform: the write-once copies and the SIEM. Under the decision above every one of those copies is a failure (the full verification reports a copy past the platform's last checkpoint as a cut-back trail), and numbering on from the restored head would give records and segments numbers the SIEM already holds.
 
