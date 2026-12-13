@@ -92,6 +92,12 @@ type Check struct {
 	Anchor string
 	Source string   // SourceDrift or SourcePreflight
 	Modes  []string // the modes it runs in; nil: every mode
+	// FloorRule says which of the check's findings are on the hard floor
+	// ("" when none is), and BeforeInstall which are not assessed before
+	// install ("" when all are): the preflight checks reference's text
+	// (reference.go; F-014 T-31, AC-52), held equal to floor and pending
+	// by TestReferenceRulesMatchChecks.
+	FloorRule, BeforeInstall string
 
 	// floor classifies a finding for the hard floor (nil: never on it).
 	floor func(f Finding, c Context) bool
@@ -105,6 +111,10 @@ type Check struct {
 	// given the dependencies (Options.Dependencies), else not_applicable.
 	deps bool
 }
+
+// Dependency reports whether the check reads the decisions' dependencies
+// (it runs only when a run is given them).
+func (c Check) Dependency() bool { return c.deps }
 
 // AppliesTo reports whether the check runs in a mode.
 func (c Check) AppliesTo(mode string) bool {
@@ -171,6 +181,12 @@ func Checks() []Check {
 		c.Controls = slices.Clone(c.Controls)
 		c.Modes = slices.Clone(c.Modes)
 		out = append(out, c)
+	}
+	for i := range out {
+		out[i].FloorRule, out[i].BeforeInstall = floorRules[out[i].ID], beforeInstallRules[out[i].ID]
+		if out[i].deps {
+			out[i].BeforeInstall = depsBeforeInstall
+		}
 	}
 	return out
 }

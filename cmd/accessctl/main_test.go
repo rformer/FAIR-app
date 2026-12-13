@@ -200,6 +200,11 @@ func TestSDKLinkedOnlyIntoTools(t *testing.T) {
 		pkg, deps, _ := strings.Cut(l, " ")
 		for _, d := range strings.Fields(deps) {
 			switch {
+			case strings.HasPrefix(d, "github.com/yuin/goldmark"):
+				// The documentation renderer (ADR-019, F-014 T-31).
+				if pkg != mod+"releasegen" {
+					t.Errorf("%s links %s (ADR-019: releasegen only)", pkg, d)
+				}
 			case strings.HasPrefix(d, "helm.sh/helm/"), strings.HasPrefix(d, "k8s.io/"), strings.HasPrefix(d, "sigs.k8s.io/"):
 				if !helmTools[pkg] {
 					t.Errorf("%s links %s (ADR-019: tools only)", pkg, d)

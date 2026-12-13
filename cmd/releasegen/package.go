@@ -13,7 +13,8 @@ package main
 //	    [-upgrade-from v1,v2] [-tools DIR] [-root .] -out DIR
 //	    assembles the package directory around the signed Zarf package
 //	    (internal/airgap): the verification kit, chart/, tools/, content/,
-//	    compliance/, docs/, notes/, platforms.json, and an unsigned
+//	    compliance/, docs/ (the offline site built from -root's docs/ for
+//	    the release, F-014 T-31), notes/, platforms.json, and an unsigned
 //	    package-manifest.json and SHA256SUMS for `releasegen sign -any`.
 //	releasegen push-chart -chart TGZ -repository oci://REPO [-source-date EPOCH] -out FILE
 //	    pushes the packaged chart to REPO/<name>:<version> with the Helm
@@ -38,6 +39,7 @@ import (
 	"helm.sh/helm/v4/pkg/registry"
 
 	"github.com/rformer/fair-app/internal/airgap"
+	"github.com/rformer/fair-app/internal/docsite"
 	"github.com/rformer/fair-app/internal/profilepkg"
 	"github.com/rformer/fair-app/internal/releasemanifest"
 )
@@ -118,8 +120,17 @@ func packageBuild(args []string) error {
 			from = append(from, v)
 		}
 	}
+	tmp, err := os.MkdirTemp("", "fair-docs-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	site := filepath.Join(tmp, "site")
+	if _, err := docsite.Build(docsite.Options{Src: filepath.Join(*root, "docs"), Out: site, Release: *release}); err != nil {
+		return fmt.Errorf("package build: the documentation site: %w", err)
+	}
 	pm, err := airgap.Build(airgap.BuildOptions{
-		Release: *release, ReleaseDir: *releaseDir, Tools: *tools, Chart: *chart, Zarf: *zarf, Notes: *notes, Root: *root,
+		Release: *release, ReleaseDir: *releaseDir, Tools: *tools, Chart: *chart, Zarf: *zarf, Notes: *notes, Root: *root, Docs: site,
 		SourceDate: time.Unix(secs, 0), MinorFirstReleased: *minor, UpgradeFrom: from, Out: *out,
 	})
 	if err != nil {

@@ -27,6 +27,7 @@ import (
 
 	"github.com/rformer/fair-app/internal/airgap"
 	"github.com/rformer/fair-app/internal/chartgate"
+	"github.com/rformer/fair-app/internal/docsite"
 	"github.com/rformer/fair-app/internal/fleet"
 	"github.com/rformer/fair-app/internal/profilepkg"
 	"github.com/rformer/fair-app/internal/releasemanifest"
@@ -287,7 +288,7 @@ func build(t *testing.T) *fixture {
 	put(t, notes, "v1.1.0.md", []byte("# FAIR v1.1.0\n"))
 	out := filepath.Join(tmp, airgap.PackageDir(release))
 	pm, err := airgap.Build(airgap.BuildOptions{Release: release, ReleaseDir: releaseDir, Tools: toolsDir, Chart: chart, Zarf: zarf, Notes: notes,
-		Root: root, SourceDate: time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC), MinorFirstReleased: "2026-11-01",
+		Root: root, Docs: site(t, tmp), SourceDate: time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC), MinorFirstReleased: "2026-11-01",
 		UpgradeFrom: []string{"v1.0.0", "v1.1.0"}, Out: out})
 	if err != nil {
 		t.Fatal(err)
@@ -323,7 +324,8 @@ func TestPackageContents(t *testing.T) {
 		"content/frameworks/shipped.json.gz", "content/starter-library/starter.json", "content/question-bank/questions.json",
 		"compliance/component-definition.json", "compliance/responsibility-matrix.json", "compliance/responsibility-matrix.csv",
 		"compliance/responsibility-matrix.html", "compliance/responsibility-matrix.pdf",
-		"docs/security/verify.md", "docs/formats/fair-airgap-package-v1.md", "docs/install/keys.md",
+		"docs/index.html", "docs/style.css", "docs/security/verify.html", "docs/formats/fair-airgap-package-v1.html",
+		"docs/install/keys.html", "docs/install/preflight-checks.html", "docs/install/air-gapped.html",
 		"notes/" + release + ".md", "notes/v1.1.0.md", "platforms.json",
 	}
 	for _, tool := range airgap.Tools {
@@ -734,4 +736,15 @@ func TestReleaseJobs(t *testing.T) {
 			t.Errorf("release-sign.yml has no %q", w)
 		}
 	}
+}
+
+// site builds the offline documentation site from the repository's docs/
+// (F-014 T-31), as releasegen package build does.
+func site(t *testing.T, tmp string) string {
+	t.Helper()
+	out := filepath.Join(tmp, "docs-site")
+	if _, err := docsite.Build(docsite.Options{Src: filepath.Join(root, "docs"), Out: out, Release: "v1.2.3"}); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

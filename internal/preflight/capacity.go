@@ -12,9 +12,8 @@ import (
 )
 
 // Sizing are the sizing guide's minimums capacity checks against. The
-// sizing guide itself (docs/install/sizing.md) is written with the
-// documentation (T-31); until then this table is its source, and the guide
-// must state the same numbers.
+// sizing guide (docs/install/sizing.md, F-014 T-31) states the same
+// numbers; internal/docsite's TestSizingGuide holds them equal.
 var Sizing = struct {
 	// RequestShare is the largest share of the schedulable nodes'
 	// allocatable CPU and memory the release's requests may take (the rest

@@ -3,7 +3,7 @@
 F-001 AC-46 (T-35). This runbook is for when nobody can sign in because every
 identity provider (IdP) is unavailable or misconfigured, and break-glass is
 off. If break-glass is already on and a holder has an enrolled key, skip to
-[Sign in with break-glass](#3-sign-in-with-break-glass).
+[Sign in with break-glass](#3-sign-in-with-break-glass-holder).
 
 The recovery is an operator procedure with **cluster-level access**: it uses
 the database migrator's credentials, the same ones `iam migrate` uses. It is

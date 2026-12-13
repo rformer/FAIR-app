@@ -9,6 +9,8 @@
 # F-005 T-13: the simulation engine runs too: its image (built here, so its
 # validation suite runs), with no network, its socket in a volume shared with
 # the harness (FAIR_UI_ENGINE_SOCKET).
+# F-014 T-31: the offline documentation site (releasegen docs) is built into
+# web/.docs-site, and web/e2e/docs.spec.ts runs axe over every page.
 # Needs docker with the fairpg/fairnats containers on network fairtest and the
 # fair-dbtest image (see README), node and npm. Run from the repository root.
 set -euo pipefail
@@ -18,6 +20,9 @@ HOSTPATH=$ROOT
 if command -v cygpath >/dev/null; then HOSTPATH=$(cygpath -m "$ROOT"); fi
 
 (cd web && npm ci --no-audit --no-fund >/dev/null && npm run build >/dev/null)
+rm -rf web/.docs-site
+docker run --rm -v "$HOSTPATH:/src" -v fair-gocache:/root/.cache -v fair-gomod:/go/pkg/mod -w /src -e GOFLAGS=-buildvcs=false \
+  fair-dbtest go run ./cmd/releasegen docs -src docs -out web/.docs-site
 rm -f web/.harness-stop
 docker start fairpg fairnats >/dev/null
 docker rm -f fair-ui-harness fair-ui-engine >/dev/null 2>&1 || true

@@ -42,6 +42,10 @@
 //	    package.go).
 //	releasegen license build | file | key | verify
 //	    licences (F-014 T-20, fair.license-file.v1; see license.go).
+//	releasegen docs -out DIR [-src docs] [-release VERSION]
+//	    the offline documentation site (F-014 T-31, internal/docsite): static
+//	    HTML from docs/, checked (links, anchors, the accessible template);
+//	    the air-gap package holds it in docs/ (see docs.go).
 //	releasegen permissions [-out deploy/k8s/permission-manifest.json]
 //	    the scanner's permission manifest for consent (T-30); a test keeps
 //	    the committed file current.
@@ -73,7 +77,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: releasegen manifest | fleet | chart | push-chart | package | sign | verify | public | license | permissions | notes | profiles | component-definition | responsibility-matrix (see the command documentation)")
+		return errors.New("usage: releasegen manifest | fleet | chart | push-chart | package | sign | verify | public | license | permissions | notes | profiles | component-definition | responsibility-matrix | docs (see the command documentation)")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ExitOnError)
 	switch args[0] {
@@ -289,6 +293,8 @@ func run(args []string) error {
 		return componentDefinition(args[1:])
 	case "responsibility-matrix":
 		return responsibilityMatrix(args[1:])
+	case "docs":
+		return docsCmd(args[1:])
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}

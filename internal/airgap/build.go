@@ -44,16 +44,6 @@ var Content = map[string]string{
 	"internal/estimate/bank/questions.json":      "content/question-bank/questions.json",
 }
 
-// Docs are the documents docs/ holds (the offline site, design §3.15,
-// comes with its task): repository path patterns.
-var Docs = []string{
-	"docs/security/verify.md",
-	"docs/install/*.md",
-	"docs/formats/fair-airgap-package-v1.md",
-	"docs/formats/fair-install-decisions-v1.md",
-	"docs/formats/fairctl-*.schema.json",
-}
-
 // PlatformsFile is the supported Kubernetes versions and distributions
 // (OQ14), deploy/platforms.json in the repository.
 const PlatformsFile = "platforms.json"
@@ -77,8 +67,11 @@ type BuildOptions struct {
 	// Notes holds the release notes of every release in the upgrade
 	// window, <release>.md each; this release's is required.
 	Notes string
-	// Root is the repository root (content, docs, deploy/platforms.json).
+	// Root is the repository root (content, deploy/platforms.json).
 	Root string
+	// Docs is the offline documentation site (docsite.Build of docs/ for
+	// this release, design §3.15), copied whole into docs/.
+	Docs string
 	// SourceDate is the release commit's time.
 	SourceDate time.Time
 	// MinorFirstReleased is the day the release's minor line was first
@@ -161,21 +154,30 @@ func Build(o BuildOptions) (*releaseverify.PackageManifest, error) {
 	for _, f := range compliance.MatrixFiles {
 		b.copy(filepath.Join(o.ReleaseDir, f), "compliance/"+f)
 	}
-	// docs/
-	for _, pat := range Docs {
-		fs, err := filepath.Glob(filepath.Join(o.Root, filepath.FromSlash(pat)))
+	// docs/: the offline site.
+	if o.Docs == "" {
+		b.fail(errors.New("no documentation site (BuildOptions.Docs)"))
+	} else {
+		var pages int
+		err := filepath.WalkDir(o.Docs, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			rel, err := filepath.Rel(o.Docs, p)
+			if err != nil {
+				return err
+			}
+			if strings.HasSuffix(p, ".html") {
+				pages++
+			}
+			b.copy(p, "docs/"+filepath.ToSlash(rel))
+			return nil
+		})
 		if err != nil {
 			return nil, err
 		}
-		if len(fs) == 0 {
-			b.fail(fmt.Errorf("no %s in the repository", pat))
-		}
-		for _, f := range fs {
-			rel, err := filepath.Rel(o.Root, f)
-			if err != nil {
-				return nil, err
-			}
-			b.copy(f, filepath.ToSlash(rel))
+		if pages == 0 {
+			b.fail(fmt.Errorf("%s holds no pages", o.Docs))
 		}
 	}
 	// notes/
