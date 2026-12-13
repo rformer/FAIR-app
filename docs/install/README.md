@@ -54,7 +54,8 @@ Related guides: [installation keys](keys.md), [the bundled Keycloak realm](keycl
 | `fairctl registry load` | Not yet: load images with `zarf package mirror-resources` ([air-gapped installation](air-gapped.md)) |
 | `fairctl status`, `fairctl report` | Not yet: read the install report files and the Posture page |
 | `fairctl upgrade`, `rollback` | Not yet ([upgrades](upgrade.md)) |
-| `fairctl backup …`, `restore …` | Not yet ([backup and restore](backup-restore.md)) |
+| `fairctl backup run`, `schedule`, `list`, `verify`, `keys` | Yes ([backup and restore](backup-restore.md)) |
+| `fairctl restore …` | Not yet ([backup and restore](backup-restore.md)) |
 | `fairctl uninstall`, `decommission …` | Not yet ([uninstalling](uninstall.md)) |
 
 Guides for commands that are not yet available describe the approved design and say so at the top.

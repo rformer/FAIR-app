@@ -1,6 +1,6 @@
 # Backup and restore
 
-> **Not yet available in this build.** The backup format and its encryption are implemented ([fair.backup.v1](../formats/fair-backup-v1.md)), but `fairctl backup` and `fairctl restore` answer "not yet available in this build" and exit with code 2, and the `backup_freshness` posture check does not exist yet. This guide describes the approved design. Until the commands ship, back up a brought database with its own point-in-time recovery and the object stores with their own replication, and keep the key store's backup apart from both.
+> **Not yet available in this build.** The backup format and its encryption are implemented ([fair.backup.v1](../formats/fair-backup-v1.md)), but `fairctl restore` answers "not yet available in this build" and exits with code 2. This guide describes the approved design. Until the commands ship, back up a brought database with its own point-in-time recovery and the object stores with their own replication, and keep the key store's backup apart from both.
 
 ## What a backup holds
 
@@ -35,7 +35,7 @@ An S3 bucket (versioned; Object Lock recommended), a directory, or removable med
 
 ## Freshness
 
-The posture setting `backup.max_age_hours` (default 24, at most 168) bounds the age of the newest verified set. The drift engine opens a high finding and notifies Platform Admins when the newest verified set is older, or the last scheduled run failed. Upgrades require a verified set no older than 24 hours.
+The posture setting `backup.max_age_hours` (default 24, at most 168) bounds the age of the newest verified set. The drift check `backup_freshness` opens a high finding on the Posture page and notifies Platform Admins (the holders of `drift.acknowledge`) when the newest verified data set is older (with none, counted from the installation's record), or when the last scheduled run failed. Key snapshots do not count as data sets. Each finding resolves by itself: the first once a verified set is fresh again, the second once a scheduled run is verified. SaaS instances are backed up by the platform and report nothing. Upgrades require a verified set no older than 24 hours.
 
 ## Restoring
 

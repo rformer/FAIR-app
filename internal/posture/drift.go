@@ -31,18 +31,21 @@ const (
 	CheckMissedRevert = "missed_revert"
 	// CheckExpiryTrail compares an exception's expiry with the audit trail
 	// (F-002 T-22, migration 0083).
-	CheckExpiryTrail    = "exception_expiry_mismatch"
-	CheckSettingsMatch  = "settings_mismatch"
-	CheckStaleCache     = "stale_settings_cache"
-	DriftActor          = "system:posture-drift"
-	defaultHBWindow     = 3 * time.Minute
-	defaultStaleAfter   = 90 * time.Second
-	defaultRevertGrace  = time.Minute
-	defaultFullScanEach = 15 * time.Minute
+	CheckExpiryTrail = "exception_expiry_mismatch"
+	// CheckBackupFreshness reports a stale newest verified backup set or a
+	// failed scheduled run (F-014 T-25, AC-41; migration 0177).
+	CheckBackupFreshness = "backup_freshness"
+	CheckSettingsMatch   = "settings_mismatch"
+	CheckStaleCache      = "stale_settings_cache"
+	DriftActor           = "system:posture-drift"
+	defaultHBWindow      = 3 * time.Minute
+	defaultStaleAfter    = 90 * time.Second
+	defaultRevertGrace   = time.Minute
+	defaultFullScanEach  = 15 * time.Minute
 )
 
 var driftChecks = []string{CheckRowMAC, CheckHardFloor, CheckDeviation, CheckMissedRevert, CheckExpiryTrail, CheckSettingsMatch, CheckStaleCache,
-	CheckDeploymentExceptionExpired}
+	CheckDeploymentExceptionExpired, CheckBackupFreshness}
 
 // Drift scans for application drift.
 type Drift struct {
@@ -136,6 +139,11 @@ func (d Drift) Scan(ctx context.Context) (ScanResult, error) {
 	if err != nil {
 		return res, fmt.Errorf("drift scan: %w", err)
 	}
+	backups, err := d.backupFindings(ctx)
+	if err != nil {
+		return res, err
+	}
+	res.Findings = append(res.Findings, backups...)
 	hb, err := d.heartbeatFindings(ctx)
 	if err != nil {
 		return res, err
@@ -199,6 +207,26 @@ func recordFindings(ctx context.Context, tx pgx.Tx, em audit.Emitter, kind strin
 		}
 	}
 	return opened, resolved, nil
+}
+
+// backupFindings is the check backup_freshness (F-014 T-25, AC-41): the
+// newest verified backup set older than backup.max_age_hours, or the last
+// scheduled run failed (posture.backup_scan; nothing before an
+// installation is recorded, nor in SaaS).
+func (d Drift) backupFindings(ctx context.Context) ([]Finding, error) {
+	rows, err := d.DB.Query(ctx, "SELECT check_id, severity, controls, subject, detail, remediation FROM posture.backup_scan()")
+	if err != nil {
+		return nil, fmt.Errorf("backup freshness: %w", mapErr(err))
+	}
+	fs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Finding, error) {
+		var f Finding
+		err := r.Scan(&f.CheckID, &f.Severity, &f.Controls, &f.Subject, &f.Detail, &f.Remediation)
+		return f, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("backup freshness: %w", err)
+	}
+	return fs, nil
 }
 
 type heartbeat struct {
