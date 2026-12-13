@@ -42,7 +42,8 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Install psql client
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
+        # A self-hosted FAIR_BENCH_RUNNER has psql installed and no sudo.
+        run: command -v psql || { sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client; }
       # F-005 T-15: the simulation gate runs against the real engine through
       # engine-gate (the production path), on this runner's CPUs. The gate
       # runs as FAIR_ENV=development only so that it reads keys this runner
