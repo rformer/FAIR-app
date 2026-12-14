@@ -784,12 +784,24 @@ events:
     requires: [target]
     attributes: [release, release_id, report_digest]
     description: "An install completed: its report recorded, the release record finished and the installation open (F-014 T-18a, AC-13)"
+  - type: install.decommission_started
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [previous_state, reason]
+    description: "The installation began decommissioning (fairctl decommission export): its final exports follow, then destruction (F-014 T-30, AC-48)"
   - type: install.decision_recorded
     category: configuration
     severities: [high]
     requires: [target]
     attributes: [attested, key]
     description: "An installer decision or attestation was recorded at install (F-014 T-05, AC-09, AC-12); the value is in the install records"
+  - type: install.final_export_recorded
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [file, kind, sha256, size]
+    description: "A final export taken before decommissioning was verified and its digest recorded (fairctl decommission export) (F-014 T-30, AC-48)"
   - type: install.preflight_override
     category: configuration
     severities: [high]
@@ -826,6 +838,12 @@ events:
     requires: [target]
     attributes: [installation_id, instance, release, release_id]
     description: "A SaaS instance's installation was recorded by the fleet's migration Job (mode saas, the instance's installation, its licence, MAC key and seed) and opened (F-014 T-34b, OQ16)"
+  - type: install.uninstalled
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [kept, state]
+    description: "The platform was uninstalled (fairctl uninstall): its workloads and cluster objects removed, the database, stores, keys and backups kept (F-014 T-30, AC-47)"
   - type: install.upgrade_completed
     category: configuration
     severities: [high]

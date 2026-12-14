@@ -244,6 +244,7 @@ var kindGroups = map[string]string{
 	"ClusterRole": "rbac.authorization.k8s.io", "ClusterRoleBinding": "rbac.authorization.k8s.io",
 	"MutatingWebhookConfiguration": "admissionregistration.k8s.io", "ValidatingWebhookConfiguration": "admissionregistration.k8s.io",
 	"CustomResourceDefinition": "apiextensions.k8s.io", "Cluster": "postgresql.cnpg.io",
+	"CronJob": "batch", "PersistentVolumeClaim": "",
 }
 
 func (k *Kube) resource(gvk schema.GroupVersionKind, namespace string) (dynamic.ResourceInterface, error) {

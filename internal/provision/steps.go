@@ -29,30 +29,40 @@ import (
 type DBDialer func(ctx context.Context, addr, user, password, database string, ca []byte, serverName string) (dbbootstrap.Conn, func(), error)
 
 func pgxDial(ctx context.Context, addr, user, password, database string, ca []byte, serverName string) (dbbootstrap.Conn, func(), error) {
-	host, port, err := net.SplitHostPort(addr)
+	cfg, err := connConfig(addr, user, password, database, ca, serverName)
 	if err != nil {
 		return nil, nil, err
 	}
-	p, err := strconv.Atoi(port)
-	if err != nil {
-		return nil, nil, err
-	}
-	cfg, err := pgx.ParseConfig("")
-	if err != nil {
-		return nil, nil, err
-	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(ca) {
-		return nil, nil, errors.New("provision: the database CA holds no certificate")
-	}
-	cfg.Host, cfg.Port, cfg.User, cfg.Password, cfg.Database = host, uint16(p), user, password, database // #nosec G115 -- a parsed port
-	cfg.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, ServerName: serverName}
-	cfg.Fallbacks = nil
 	c, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return nil, nil, fmt.Errorf("provision: connecting to PostgreSQL as %s: %w", user, err)
 	}
 	return c, func() { _ = c.Close(context.WithoutCancel(ctx)) }, nil
+}
+
+// connConfig is a connection with TLS 1.2 or later verified against ca
+// with serverName, no fallbacks.
+func connConfig(addr, user, password, database string, ca []byte, serverName string) (*pgx.ConnConfig, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	p, err := strconv.Atoi(port)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := pgx.ParseConfig("")
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(ca) {
+		return nil, errors.New("provision: the database CA holds no certificate")
+	}
+	cfg.Host, cfg.Port, cfg.User, cfg.Password, cfg.Database = host, uint16(p), user, password, database // #nosec G115 -- a parsed port
+	cfg.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, ServerName: serverName}
+	cfg.Fallbacks = nil
+	return cfg, nil
 }
 
 // Database is install step 5's body (design §3.6): the platform's roles
@@ -128,6 +138,22 @@ func (e *Env) Database(ctx context.Context) error {
 // database through a port-forward kept open for the process, or the
 // brought one. TLS verify-full.
 func (e *Env) MigratorConn(ctx context.Context) (*pgx.Conn, error) {
+	cfg, err := e.RoleConfig(ctx, "app_migrator")
+	if err != nil {
+		return nil, err
+	}
+	c, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("provision: connecting to PostgreSQL as app_migrator: %w", err)
+	}
+	return c, nil
+}
+
+// RoleConfig is the connection of one of the platform's login roles (its
+// delivered password; F-014 T-30 connects as app_audit too) to the bundled
+// database through a port-forward kept open for the process, or to the
+// brought one; TLS 1.2 or later, verify-full.
+func (e *Env) RoleConfig(ctx context.Context, role string) (*pgx.ConnConfig, error) {
 	if err := e.openBao(ctx); err != nil {
 		return nil, err
 	}
@@ -135,33 +161,37 @@ func (e *Env) MigratorConn(ctx context.Context) (*pgx.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	pg := e.Decisions.Dependencies.Postgres
-	var addr, database, server string
-	var ca []byte
-	if pg.Bundled {
-		a, _, err := e.Cluster.Forward(ctx, credentials.NSData, "fair-db-rw", 5432)
-		if err != nil {
-			return nil, err
-		}
-		if ca, err = secretData(ctx, e.Cluster, credentials.NSData, "fair-db-server-ca", "ca.crt"); err != nil {
-			return nil, err
-		}
-		addr, database, server = a, "fair", "localhost"
-	} else {
-		if ca, err = readDecisionFile(e.Decisions, pg.CAFile); err != nil {
-			return nil, err
-		}
-		port := pg.Port
-		if port == 0 {
-			port = 5432
-		}
-		addr, database, server = net.JoinHostPort(pg.Host, strconv.Itoa(port)), pg.Database, pg.Host
+	if pws[role] == "" {
+		return nil, fmt.Errorf("provision: no password is delivered for %s", role)
 	}
-	c, _, err := pgxDial(ctx, addr, "app_migrator", pws["app_migrator"], database, ca, server)
+	addr, database, server, ca, err := e.dbTarget(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return c.(*pgx.Conn), nil
+	return connConfig(addr, role, pws[role], database, ca, server)
+}
+
+// dbTarget is where the platform's database is.
+func (e *Env) dbTarget(ctx context.Context) (addr, database, server string, ca []byte, err error) {
+	pg := e.Decisions.Dependencies.Postgres
+	if pg.Bundled {
+		a, _, err := e.Cluster.Forward(ctx, credentials.NSData, "fair-db-rw", 5432)
+		if err != nil {
+			return "", "", "", nil, err
+		}
+		if ca, err = secretData(ctx, e.Cluster, credentials.NSData, "fair-db-server-ca", "ca.crt"); err != nil {
+			return "", "", "", nil, err
+		}
+		return a, "fair", "localhost", ca, nil
+	}
+	if ca, err = readDecisionFile(e.Decisions, pg.CAFile); err != nil {
+		return "", "", "", nil, err
+	}
+	port := pg.Port
+	if port == 0 {
+		port = 5432
+	}
+	return net.JoinHostPort(pg.Host, strconv.Itoa(port)), pg.Database, pg.Host, ca, nil
 }
 
 // --- step 6: buckets and streams -------------------------------------------

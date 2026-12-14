@@ -88,14 +88,12 @@ func init() {
 				fs.Bool("new-cluster", false, "restore into a new cluster")
 			}}),
 		planned("restore verify", "", "verify a restore before the installation opens", spec{flags: clusterFlags}),
-		planned("uninstall", "", "remove the platform, keeping its data", spec{flags: clusterFlags}),
-		planned("decommission export", "", "export what retention requires before destruction", spec{flags: clusterFlags}),
-		planned("decommission destroy", "-installation ID -confirm ID", "destroy the installation's data and keys",
-			spec{required: []string{"installation", "confirm"}, flags: clusterFlags, more: func(fs *flag.FlagSet) {
-				fs.String("installation", "", "the installation identifier")
-				fs.String("confirm", "", "the installation identifier again")
-			}}),
-		planned("decommission record", "", "write the signed decommissioning record", spec{flags: clusterFlags}),
+		{"uninstall", "-decisions FILE", "remove the platform, keeping its data, stores, keys and backups", uninstallCmd},
+		{"decommission export", "-decisions FILE -dir DIR -api https://HOST [-api-ca FILE] -client-id ID -client-secret-file FILE -reason TEXT",
+			"take and verify the final exports before destruction", decommissionExportCmd},
+		{"decommission destroy", "-decisions FILE -dir DIR -installation ID -confirm ID", "destroy the installation's data and keys, keeping what retention protects",
+			decommissionDestroyCmd},
+		{"decommission record", "-dir DIR [-key FILE] [-out FILE]", "verify and print the signed decommissioning record", decommissionRecordCmd},
 		{"version", "[-output text|json]", "print the version", printVersion},
 	}
 }

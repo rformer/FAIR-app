@@ -51,7 +51,8 @@ package fleet
 // release's rendered objects from the hook ConfigMap PreflightRelease
 // (F-014 T-19): every other template rendered with the same values, the
 // release manifest and platforms.json. Namespaces are kept on
-// uninstall (helm.sh/resource-policy: keep): they hold the customer's data.
+// uninstall (helm.sh/resource-policy: keep): they hold the customer's data,
+// as do the bundled database Cluster and volume claims (keptOnUninstall).
 
 import (
 	"crypto/sha256"
@@ -69,6 +70,10 @@ import (
 
 	yaml "go.yaml.in/yaml/v3"
 )
+
+// keptOnUninstall are the bundled kinds Helm leaves on uninstall (F-014
+// T-30): deleting a CloudNativePG Cluster deletes its volumes.
+var keptOnUninstall = map[string]bool{"Namespace": true, "Cluster": true, "PersistentVolumeClaim": true}
 
 // Chart names and choices.
 const (
@@ -738,7 +743,10 @@ func readBundled(o ChartOptions) ([]chartDoc, error) {
 				if err != nil {
 					return nil, fmt.Errorf("%s/%s: %w", b.Dir, r, err)
 				}
-				if d.kind == "Namespace" {
+				// Namespaces, and what holds data (the CloudNativePG Cluster,
+				// whose volumes go with it, and the object store's volume),
+				// stay on uninstall (F-014 T-30, AC-47).
+				if keptOnUninstall[d.kind] {
 					setAnnotation(n, "helm.sh/resource-policy", "keep")
 				}
 				docs = append(docs, chartDoc{file, cond, n})

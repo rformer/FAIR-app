@@ -86,50 +86,18 @@ func (e *Env) BackupSources(ctx context.Context, withEscrow bool) (*BackupSource
 		}
 	}
 
-	// The stores: the bundled one through a port-forward (its certificate
-	// names 127.0.0.1), a brought one at its endpoint.
-	st := d.Dependencies.ObjectStore
-	endpoint, region := hostOnly(st.Endpoint), st.Region
-	var ca []byte
-	if st.Bundled {
-		if err := e.waitReady(ctx, "apps/v1", "Deployment", credentials.NSObjects, "versitygw"); err != nil {
-			return nil, err
-		}
-		if endpoint, _, err = e.Cluster.Forward(ctx, credentials.NSObjects, "versitygw", 443); err != nil {
-			return nil, err
-		}
-	} else if st.CAFile != "" {
-		if ca, err = readDecisionFile(d, st.CAFile); err != nil {
-			return nil, err
-		}
-	}
-	open := func(secret, bucket string) (*objstore.Store, error) {
-		acct, err := e.entry(ctx, credentials.NSPlatform, secret)
-		if err != nil {
-			return nil, err
-		}
-		c := ca
-		if len(acct["ca.crt"]) > 0 {
-			c = acct["ca.crt"]
-		}
-		return objstore.NewStatic(objstore.Config{Endpoint: endpoint, Bucket: bucket, Region: region}, trim(acct["access-key"]), trim(acct["secret-key"]), c)
+	stores, _, err := e.OpenStores(ctx)
+	if err != nil {
+		return nil, err
 	}
 	for _, bs := range bucketsOf(d) {
 		switch {
 		case bs.secret == "backup-store":
-			o, err := open(bs.secret, bs.bucket)
-			if err != nil {
-				return nil, err
-			}
-			if s.Bucket, err = backup.NewS3(ctx, o, backup.S3Options{}); err != nil {
+			if s.Bucket, err = backup.NewS3(ctx, stores[bs.secret], backup.S3Options{}); err != nil {
 				return nil, err
 			}
 		case slices.Contains(BackupStoreNames, bs.secret):
-			o, err := open(bs.secret, bs.bucket)
-			if err != nil {
-				return nil, err
-			}
-			s.Stores = append(s.Stores, backuprun.Store{Name: bs.secret, Store: o})
+			s.Stores = append(s.Stores, backuprun.Store{Name: bs.secret, Store: stores[bs.secret]})
 		}
 	}
 	if s.Bucket == nil {
@@ -148,6 +116,49 @@ func (e *Env) BackupSources(ctx context.Context, withEscrow bool) (*BackupSource
 	}
 	s.DB = conn
 	return s, nil
+}
+
+// OpenStores opens every bucket of the installation (audit-store,
+// audit-worm, report-store, backup-store) with its own account: the
+// bundled store through a port-forward (its certificate names 127.0.0.1),
+// a brought one at its endpoint. labels name each bucket and endpoint
+// (never a credential).
+func (e *Env) OpenStores(ctx context.Context) (stores map[string]*objstore.Store, labels map[string]string, err error) {
+	d := e.Decisions
+	st := d.Dependencies.ObjectStore
+	endpoint, region := hostOnly(st.Endpoint), st.Region
+	where := endpoint
+	var ca []byte
+	if st.Bundled {
+		if err := e.waitReady(ctx, "apps/v1", "Deployment", credentials.NSObjects, "versitygw"); err != nil {
+			return nil, nil, err
+		}
+		if endpoint, _, err = e.Cluster.Forward(ctx, credentials.NSObjects, "versitygw", 443); err != nil {
+			return nil, nil, err
+		}
+		where = "the bundled object store (" + credentials.NSObjects + "/versitygw)"
+	} else if st.CAFile != "" {
+		if ca, err = readDecisionFile(d, st.CAFile); err != nil {
+			return nil, nil, err
+		}
+	}
+	stores, labels = map[string]*objstore.Store{}, map[string]string{}
+	for _, bs := range bucketsOf(d) {
+		acct, err := e.entry(ctx, credentials.NSPlatform, bs.secret)
+		if err != nil {
+			return nil, nil, err
+		}
+		c := ca
+		if len(acct["ca.crt"]) > 0 {
+			c = acct["ca.crt"]
+		}
+		o, err := objstore.NewStatic(objstore.Config{Endpoint: endpoint, Bucket: bs.bucket, Region: region}, trim(acct["access-key"]), trim(acct["secret-key"]), c)
+		if err != nil {
+			return nil, nil, err
+		}
+		stores[bs.secret], labels[bs.secret] = o, "bucket "+bs.bucket+" at "+where
+	}
+	return stores, labels, nil
 }
 
 // KeySecrets are the key store's entries a key snapshot holds (design

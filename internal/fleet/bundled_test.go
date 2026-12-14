@@ -196,6 +196,20 @@ func TestBundledManifests(t *testing.T) {
 			t.Errorf("%s is not kept on uninstall", k)
 		}
 	}
+	// What holds data stays on uninstall too (F-014 T-30, AC-47): the
+	// database Cluster (its volumes go with it) and volume claims.
+	kept := 0
+	for k, o := range bundled {
+		if o["kind"] == "Cluster" || o["kind"] == "PersistentVolumeClaim" {
+			kept++
+			if dig(o, "metadata", "annotations", "helm.sh/resource-policy") != "keep" {
+				t.Errorf("%s is not kept on uninstall", k)
+			}
+		}
+	}
+	if kept < 2 {
+		t.Errorf("found %d bundled Clusters and volume claims, want the database and the object store's", kept)
+	}
 	for _, ns := range []string{"fair-data", "fair-objects", "fair-identity", "openbao"} {
 		if !namespaces[ns] {
 			t.Errorf("no bundled namespace %s", ns)

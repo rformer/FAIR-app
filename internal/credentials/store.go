@@ -313,3 +313,9 @@ func equalData(a, b map[string][]byte) bool {
 func (s Stores) Get(ctx context.Context, l Location) (map[string][]byte, bool, error) {
 	return s.get(ctx, l)
 }
+
+// Remove destroys a delivered entry (fairctl decommission destroy, F-014
+// T-30); a missing one is not an error.
+func (s Stores) Remove(ctx context.Context, l Location) error {
+	return s.remove(ctx, l)
+}

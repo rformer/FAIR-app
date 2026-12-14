@@ -57,6 +57,12 @@ type Archiver struct {
 	// total used is the longer of the two (design §4.4).
 	Retention func() (online, total time.Duration)
 	Now       func() time.Time
+
+	// final and newest are FinalRun's: a segment archived before its
+	// online retention ends is locked until at least its newest record's
+	// time plus the total retention (F-014 T-30).
+	final  bool
+	newest time.Time
 }
 
 // ArchiveResult describes one archived segment.
@@ -167,6 +173,11 @@ func (a Archiver) archive(ctx context.Context, segment, from, to int64) (Archive
 	online, total := a.retention()
 	now := a.now()
 	until := now.Add(max(total-online, MinArchiveLock)).UTC().Truncate(time.Second)
+	if a.final {
+		if keep := a.newest.Add(total).UTC().Truncate(time.Second).Add(time.Second); keep.After(until) {
+			until = keep
+		}
+	}
 	key := evidence.SegmentKey(st.Instance, uint64(segment)) // #nosec G115
 	ver, err := a.Store.PutStream(ctx, key, bytes.NewReader(buf.Bytes()), int64(buf.Len()), until)
 	if err != nil {
