@@ -521,7 +521,7 @@ func (k *kindEnv) images() map[string]string {
 		tag := "fair-kind-" + c + ":kind"
 		k.must(60*time.Minute, "docker", "build", "-q", "--provenance=false", "--sbom=false", "--target", c, "-t", tag, ".")
 		k.must(10*time.Minute, "docker", "save", "-o", filepath.Join(work, c+".tar"), tag)
-		k.must(20*time.Minute, "docker", "run", "--rm", "--network", k.network, "-v", work+":/work", kindCraneImage,
+		k.must(20*time.Minute, "docker", "run", "--rm", "--user", "0:0", "--network", k.network, "-v", work+":/work", kindCraneImage,
 			"push", "--insecure", "/work/"+c+".tar", k.regKind+"/fair/fair-"+c+":kind")
 		_ = os.Remove(filepath.Join(work, c+".tar"))
 		out[c] = k.digest("fair/fair-"+c, "kind")

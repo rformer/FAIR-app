@@ -117,7 +117,7 @@ func TestHelmInstallRefusesInsecure(t *testing.T) {
 	k.must(60*time.Minute, "docker", "build", "-q", "--provenance=false", "--sbom=false", "--target", fleet.FairctlComponent, "-t", tag, ".")
 	t.Cleanup(func() { _, _ = k.cmd(time.Minute, "docker", "rmi", tag) })
 	k.must(10*time.Minute, "docker", "save", "-o", filepath.Join(work, "fairctl.tar"), tag)
-	k.must(20*time.Minute, "docker", "run", "--rm", "--network", "kind", "-v", work+":/work", kindCraneImage,
+	k.must(20*time.Minute, "docker", "run", "--rm", "--user", "0:0", "--network", "kind", "-v", work+":/work", kindCraneImage,
 		"push", "--insecure", "/work/fairctl.tar", k.regKind+"/fair/fair-fairctl:kind")
 	k.step("fairctl image built and pushed", start)
 

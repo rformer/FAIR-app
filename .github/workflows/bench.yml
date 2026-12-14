@@ -51,6 +51,10 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Simulation engine and engine-gate
         run: |
+          # A self-hosted runner shares Docker with other work: leftovers of an
+          # earlier run would collide on the fixed names, ports and volume.
+          docker rm -f engine engine-gate > /dev/null 2>&1 || true
+          docker volume rm -f engine-sock > /dev/null 2>&1 || true
           docker build --load --target engine -t fair-engine:bench .
           docker build --load --target engine-gate -t fair-engine-gate:bench .
           go run ./cmd/iam keys init -dir "$RUNNER_TEMP/engine-keys" > /dev/null
@@ -74,6 +78,11 @@ jobs:
           FAIR_BENCH_ENGINE_ADDR: localhost:8444
           FAIR_BENCH_ENGINE_CLIENT_DIR: ${{ runner.temp }}/engine-keys/risk/engine-client
         run: go test -count=1 -timeout 220m -run TestBenchmarkGate -v ./db/tests/ # F-001, F-002 sequencer, search and export, F-003 risk scenarios, F-004 estimates, F-005 simulation, F-006 result views, F-007 register, F-008 acceptance, F-009 notifications, F-010 reports, F-011 imports, F-013 frameworks gates
+      - name: Stop the engine and engine-gate
+        if: always()
+        run: |
+          docker rm -f engine engine-gate > /dev/null 2>&1 || true
+          docker volume rm -f engine-sock > /dev/null 2>&1 || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

@@ -36,7 +36,7 @@ export MSYS_NO_PATHCONV=1
 
 IMAGE=${1:?image}
 COMPONENT=${2:?component}
-GO_IMAGE=golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0
+GO_IMAGE=golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff
 W="$(mktemp -d)"
 trap 'rm -rf "$W"; docker rm -f "fair-check-$$" >/dev/null 2>&1 || true' EXIT
 host() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else echo "$1"; fi; }
