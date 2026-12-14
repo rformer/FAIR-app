@@ -355,14 +355,14 @@ ENTRYPOINT ["/usr/lib/postgresql/16/bin/postgres"]
 # (kc.sh) and coreutils but no package manager. Not bit-for-bit reproducible:
 # Keycloak's build step (Quarkus augmentation) generates bytecode whose
 # content varies between runs, so scripts/repro-build.sh leaves it out.
-FROM quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3 AS keycloak-build
+FROM quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43 AS keycloak-build
 ADD --chmod=0644 --checksum=sha256:f55fc476ede820d5c03fe87e6ced5bb0095e1dc30b387445846a3ff0274f8c0e https://repo1.maven.org/maven2/org/bouncycastle/bc-fips/2.1.3/bc-fips-2.1.3.jar /opt/keycloak/providers/
 ADD --chmod=0644 --checksum=sha256:af604aa5b337725872651067a819ebc03aa298685572b0b2ad5343c786faad0a https://repo1.maven.org/maven2/org/bouncycastle/bctls-fips/2.1.25/bctls-fips-2.1.25.jar /opt/keycloak/providers/
 ADD --chmod=0644 --checksum=sha256:cf161ba2f6b4505816f4661663b3e0771184a50ee5b178a0018c817b336f0e5c https://repo1.maven.org/maven2/org/bouncycastle/bcpkix-fips/2.1.13/bcpkix-fips-2.1.13.jar /opt/keycloak/providers/
 ADD --chmod=0644 --checksum=sha256:f44904f61552c823bcc3686a24052ee3135212d547754eaa2ff6532e210103cb https://repo1.maven.org/maven2/org/bouncycastle/bcutil-fips/2.1.8/bcutil-fips-2.1.8.jar /opt/keycloak/providers/
 RUN /opt/keycloak/bin/kc.sh build --features=fips --fips-mode=strict --db=postgres --health-enabled=true --metrics-enabled=true
 
-FROM quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3 AS keycloak
+FROM quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43 AS keycloak
 COPY --from=keycloak-build /opt/keycloak/ /opt/keycloak/
 # BC-FIPS 2.1 would otherwise load its optional native code from /tmp; the
 # validated module is the pure-Java one (certificate #4943), so it is kept to
