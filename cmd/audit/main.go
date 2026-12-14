@@ -55,6 +55,9 @@
 //	                                 cache otherwise refreshes on its own);
 //	                                 FAIR_NATS_CREDS_FILE, FAIR_NATS_CA_FILE optional
 //	POD_NAME                         this replica's name, in leader logs
+//
+// `audit verify -once -full` runs the full verification once and exits
+// (F-014 T-26; verify.go).
 package main
 
 import (
@@ -93,6 +96,9 @@ var version = "dev"
 const dbRole = "app_audit"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "verify" {
+		os.Exit(verifyCmd(os.Args[2:], os.Stdout))
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "audit:", err)
 		os.Exit(1)

@@ -178,7 +178,7 @@ func TestBuildIndex(t *testing.T) {
 func TestTarDataDir(t *testing.T) {
 	root := t.TempDir()
 	for _, f := range []string{"PG_VERSION", "base/1/1259", "pg_wal/000000010000000000000001", "pg_wal/archive_status/x.done",
-		"postmaster.pid", "backup_label", "base/pgsql_tmp/t1", "global/pg_control", "pg_stat_tmp/s"} {
+		"postmaster.pid", "backup_label", "base/pgsql_tmp/t1", "global/pg_control", "pg_stat_tmp/s", "pg_replslot/slot1/state"} {
 		p := filepath.Join(root, filepath.FromSlash(f))
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
@@ -207,12 +207,12 @@ func TestTarDataDir(t *testing.T) {
 		}
 		names = append(names, h.Name)
 	}
-	for _, want := range []string{"PG_VERSION", "base/1/1259", "global/pg_control", "pg_wal/", "pg_stat_tmp/"} {
+	for _, want := range []string{"PG_VERSION", "base/1/1259", "global/pg_control", "pg_wal/", "pg_wal/archive_status/", "pg_stat_tmp/", "pg_replslot/"} {
 		if !slices.Contains(names, want) && !slices.Contains(names, strings.TrimSuffix(want, "/")) {
 			t.Errorf("%s missing from %v", want, names)
 		}
 	}
-	for _, not := range []string{"pg_wal/000000010000000000000001", "pg_wal/archive_status/x.done", "postmaster.pid", "backup_label", "base/pgsql_tmp/t1", "pg_stat_tmp/s"} {
+	for _, not := range []string{"pg_wal/000000010000000000000001", "pg_wal/archive_status/x.done", "postmaster.pid", "backup_label", "base/pgsql_tmp/t1", "pg_stat_tmp/s", "pg_replslot/slot1", "pg_replslot/slot1/", "pg_replslot/slot1/state"} {
 		if slices.Contains(names, not) {
 			t.Errorf("%s is in the base backup", not)
 		}

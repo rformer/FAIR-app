@@ -82,8 +82,11 @@ type Env struct {
 	// the ConfigMap fair-install-decisions before the chart; nil writes
 	// none.
 	HookDecisions *preflight.InstallDecisions
-	Out           *installer.Output
-	Now           func() time.Time
+	// Restore makes the credentials step a restore's (F-014 T-26); nil
+	// for an install.
+	Restore *Restore
+	Out     *installer.Output
+	Now     func() time.Time
 	// Poll and Timeout pace waiting for workloads (defaults 2 s, 10 min).
 	Poll, Timeout time.Duration
 

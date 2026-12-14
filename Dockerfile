@@ -320,7 +320,8 @@ RUN ./configure --prefix=/usr/lib/postgresql/16 --with-openssl --without-icu --w
       --with-includes=/usr/local/ssl/include --with-libraries=/usr/local/ssl/lib \
       LDFLAGS="-Wl,-rpath,/usr/local/ssl/lib" >/dev/null \
  && make -j"$(nproc)" world-bin >/dev/null && make install-strip >/dev/null \
- && make -C contrib/pgcrypto install-strip >/dev/null
+ && make -C contrib/pgcrypto install-strip >/dev/null \
+ && make -C contrib/amcheck install-strip >/dev/null
 # The image's root: the PostgreSQL and OpenSSL trees without headers,
 # static libraries or manuals; dash as /bin/sh with its dpkg record; the
 # licences. The provider must be the 3.1.2 build and OpenSSL must refuse MD5.

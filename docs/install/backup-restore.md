@@ -1,7 +1,5 @@
 # Backup and restore
 
-> **Not yet available in this build.** The backup format and its encryption are implemented ([fair.backup.v1](../formats/fair-backup-v1.md)), but `fairctl restore` answers "not yet available in this build" and exits with code 2. This guide describes the approved design. Until the commands ship, back up a brought database with its own point-in-time recovery and the object stores with their own replication, and keep the key store's backup apart from both.
-
 ## What a backup holds
 
 A backup set is everything needed to bring the installation back to one point in time, *T*:
@@ -39,14 +37,24 @@ The posture setting `backup.max_age_hours` (default 24, at most 168) bounds the 
 
 ## Restoring
 
-`fairctl restore -backup ID [-target-time T] [-new-cluster]`:
-1. verifies the manifest's signature before reading anything else;
-2. closes the installation (`restoring`: every service answers 503 `installation_closed` except health);
-3. restores the keys from the key snapshot, PostgreSQL to *T*, and every object with its retain-until date (never shorter) and legal hold;
-4. maps the stores' new version identifiers back in the database, and re-creates the streams;
-5. verifies before opening: index checks on every platform index and the manifest's row counts, no row MAC mismatches, a full audit trail verification including archives and WORM copies, and every object the database references present with its recorded digest.
+Keep three things apart from the sets, with separate custodians: the key snapshot (`fairctl backup keys -to DIR`), the key-escrow key file, and the backup signing public key (`backup_signing_public_key` in the install report). A restore trusts only that public key: a set signed by any other key is refused before anything is read.
 
-Any failure keeps the installation closed with the verification report; `fairctl restore verify` runs the checks again. The same installation identifier, licence and keys hold on a new cluster.
+```
+fairctl restore -decisions FILE -package DIR -key FILE -backup ID -from DIR   -keys DIR -key-set ID -escrow-key FILE -signing-key FILE -new-cluster   [-target-time T] [-override CHECK:SUBJECT=REASON]
+```
+
+1. verifies the release package, the licence, the key snapshot and the data set (every manifest signature and every chunk) before anything changes;
+2. writes the snapshot's keys into the new cluster's key store (an entry already there with other contents stops the restore), then delivers what a snapshot never holds: the backup signing key is generated anew;
+3. recovers the bundled PostgreSQL to *T* (the set's base backup and WAL staged in the new backup bucket under the restored backup key and the new signing key) and compares every table's row count with the counts at *T* before anything writes;
+4. closes the installation (`restoring`: every service answers 503 `installation_closed` except health) and records the restore (`restore.started`);
+5. creates the buckets and streams, puts every object back with its retain-until date (never shorter) and legal hold, and maps the stores' new version identifiers back in the database (`audit.restore_versions`, `report.restore_versions`; `restore.objects_mapped`);
+6. declares the audit trail's gap when checkpoint copies past *T* survive (below);
+7. installs the chart (the services start and answer 503 while the installation is closed);
+8. verifies: `amcheck` on every B-tree index, the row counts, no row MAC mismatches (`posture.mac_mismatches()`), every object the database references present with its recorded digest, and the audit trail's full verification including archives and WORM copies (`audit verify -once -full`, run in an audit pod). The installation opens only when every check passed (`restore.verified`); otherwise it stays closed with the report (`restore.failed`).
+
+`fairctl restore verify -decisions FILE -package DIR -key FILE` closes the installation again and runs the checks once more (the row counts as first compared); it opens when they pass. The same installation identifier, licence and keys hold on the new cluster. The new cluster carries the decisions' attestations, and the chart's preflight takes the decisions' overrides and any `-override` given; the hard floor is never overridden.
+
+Limits of this build: a restore goes into a new cluster (`-new-cluster`) and to the set's own *T*; the data set is read from a directory (`fairctl backup run -to DIR`, which embeds the bundled database's backups); the bundled OpenBao is not restored (its raft snapshot is not taken); a brought PostgreSQL is restored by you to *T* first, and its row counts are not compared.
 
 ### The audit trail after a restore
 
@@ -54,4 +62,4 @@ Checkpoints written after *T* may still exist outside the platform, in the WORM 
 
 ## Drills
 
-Test a restore regularly, into a separate cluster, and keep a record of each drill.
+Test a restore regularly, into a separate cluster, and keep a record of each drill: the procedure and the record's format are in the operations documentation (`docs/operations/restore-drill.md`, records `fair.restore-drill.v1` in `docs/operations/drills/`).

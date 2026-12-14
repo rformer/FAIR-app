@@ -47,6 +47,28 @@ func (e *Env) BackupSources(ctx context.Context, withEscrow bool) (*BackupSource
 	}
 	d := e.Decisions
 	s := &BackupSources{}
+	var err error
+	if s.BackupKey, s.Signer, s.EscrowKey, err = e.BackupKeys(ctx, withEscrow); err != nil {
+		return nil, err
+	}
+	if s.Bucket, s.Stores, err = e.BackupStores(ctx); err != nil {
+		return nil, err
+	}
+	if d.Dependencies.Postgres.Bundled {
+		s.BaseBackup = backuprun.BaseBackup(e.Cluster, e.Now, e.poll(), 0)
+	}
+	conn, err := e.MigratorConn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.DB = conn
+	return s, nil
+}
+
+// BackupKeys reads the backup key and the backup signing key from the key
+// store, and the key-escrow key when withEscrow.
+func (e *Env) BackupKeys(ctx context.Context, withEscrow bool) (backupKey []byte, signer *ecdsa.PrivateKey, escrow []byte, err error) {
+	d := e.Decisions
 	keys := credentials.Stores{Secrets: e.Cluster, KV: e.KV}
 	loc := func(dir string) credentials.Location {
 		if d.KeyStore.Kind == "openbao" {
@@ -66,56 +88,54 @@ func (e *Env) BackupSources(ctx context.Context, withEscrow bool) (*BackupSource
 	}
 	b, err := read("key", "backup.key")
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	if s.BackupKey, err = backup.ParseKey(b); err != nil {
-		return nil, err
+	if backupKey, err = backup.ParseKey(b); err != nil {
+		return nil, nil, nil, err
 	}
 	if b, err = read("signing", "backup-signing.pem"); err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	if s.Signer, err = backup.ParseSigningKey(b); err != nil {
-		return nil, err
+	if signer, err = backup.ParseSigningKey(b); err != nil {
+		return nil, nil, nil, err
 	}
 	if withEscrow {
 		if b, err = read("key-escrow", "key-escrow.key"); err != nil {
-			return nil, err
+			return nil, nil, nil, err
 		}
-		if s.EscrowKey, err = backup.ParseKey(b); err != nil {
-			return nil, err
+		if escrow, err = backup.ParseKey(b); err != nil {
+			return nil, nil, nil, err
 		}
 	}
+	return backupKey, signer, escrow, nil
+}
 
-	stores, _, err := e.OpenStores(ctx)
+// BackupStores opens the backup bucket and the stores a data set copies
+// (BackupStoreNames, in that order) through OpenStores.
+func (e *Env) BackupStores(ctx context.Context) (backup.Destination, []backuprun.Store, error) {
+	opened, _, err := e.OpenStores(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	for _, bs := range bucketsOf(d) {
+	var bucket backup.Destination
+	var stores []backuprun.Store
+	for _, bs := range bucketsOf(e.Decisions) {
 		switch {
 		case bs.secret == "backup-store":
-			if s.Bucket, err = backup.NewS3(ctx, stores[bs.secret], backup.S3Options{}); err != nil {
-				return nil, err
+			if bucket, err = backup.NewS3(ctx, opened[bs.secret], backup.S3Options{}); err != nil {
+				return nil, nil, err
 			}
 		case slices.Contains(BackupStoreNames, bs.secret):
-			s.Stores = append(s.Stores, backuprun.Store{Name: bs.secret, Store: stores[bs.secret]})
+			stores = append(stores, backuprun.Store{Name: bs.secret, Store: opened[bs.secret]})
 		}
 	}
-	if s.Bucket == nil {
-		return nil, errors.New("provision: no backup bucket")
+	if bucket == nil {
+		return nil, nil, errors.New("provision: no backup bucket")
 	}
-	slices.SortFunc(s.Stores, func(a, b backuprun.Store) int {
+	slices.SortFunc(stores, func(a, b backuprun.Store) int {
 		return slices.Index(BackupStoreNames, a.Name) - slices.Index(BackupStoreNames, b.Name)
 	})
-
-	if d.Dependencies.Postgres.Bundled {
-		s.BaseBackup = backuprun.BaseBackup(e.Cluster, e.Now, e.poll(), 0)
-	}
-	conn, err := e.MigratorConn(ctx)
-	if err != nil {
-		return nil, err
-	}
-	s.DB = conn
-	return s, nil
+	return bucket, stores, nil
 }
 
 // OpenStores opens every bucket of the installation (audit-store,

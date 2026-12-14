@@ -319,3 +319,33 @@ func (s Stores) Get(ctx context.Context, l Location) (map[string][]byte, bool, e
 func (s Stores) Remove(ctx context.Context, l Location) error {
 	return s.remove(ctx, l)
 }
+
+// Restore writes an entry a key snapshot held (fairctl restore, F-014
+// T-26) before the credentials step runs, which then keeps it: created when
+// missing, accepted when it holds the same data, refused when it differs
+// (a restore never replaces a credential). A Secret's type is
+// kubernetes.io/tls for a certificate and key, kubernetes.io/basic-auth for
+// a username and password, Opaque otherwise, as the plan delivers them.
+func (s Stores) Restore(ctx context.Context, l Location, data map[string][]byte) (created bool, err error) {
+	if err := l.check(); err != nil {
+		return false, err
+	}
+	old, ok, err := s.get(ctx, l)
+	if err != nil {
+		return false, err
+	}
+	if ok {
+		if !equalData(old, data) {
+			return false, fmt.Errorf("credentials: %s exists with other data; a restore does not replace it", l)
+		}
+		return false, nil
+	}
+	e := Entry{Location: l, Type: typeOpaque, Data: data}
+	switch {
+	case len(data) == 3 && data["tls.crt"] != nil && data["tls.key"] != nil && data["ca.crt"] != nil:
+		e.Type = typeTLS
+	case len(data) == 2 && data["username"] != nil && data["password"] != nil:
+		e.Type = typeBasic
+	}
+	return true, s.create(ctx, e)
+}

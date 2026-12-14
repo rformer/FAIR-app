@@ -120,7 +120,7 @@ func TestFairctlOutput(t *testing.T) {
 		if c.name == "verify" || c.name == "version" || c.name == "preflight" || c.name == "install" || c.name == "install remove" ||
 			c.name == "license install" || c.name == "license show" || strings.HasPrefix(c.name, "backup ") ||
 			c.name == "upgrade" || c.name == "rollback" ||
-			c.name == "uninstall" || strings.HasPrefix(c.name, "decommission ") { // their own tests
+			c.name == "uninstall" || strings.HasPrefix(c.name, "decommission ") || strings.HasPrefix(c.name, "restore") { // their own tests
 			continue
 		}
 		t.Run(c.name, func(t *testing.T) {

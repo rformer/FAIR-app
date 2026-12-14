@@ -118,6 +118,8 @@ PY
     fi
     ok "OpenSSL FIPS provider 3.1.2 active (fips=yes for every fetch), MD5 refused"
     printf '%s\n' "CREATE EXTENSION pgcrypto;" \
+      "CREATE EXTENSION amcheck;" \
+      "SELECT bt_index_check('pg_class_oid_index'::regclass) IS NULL AS amcheck;" \
       "SELECT encode(digest('x', 'sha256'), 'hex') AS sha256;" \
       "SELECT length(gen_random_bytes(32)) AS random;" \
       "SELECT encode(digest('x', 'md5'), 'hex') AS md5;" |
@@ -127,6 +129,8 @@ PY
     grep -q 'random = "32"' "$W/single.log" || { cat "$W/single.log" >&2; fail "pgcrypto random bytes failed"; }
     grep -q 'Cannot use "md5"' "$W/single.log" || { cat "$W/single.log" >&2; fail "pgcrypto computes MD5: not in FIPS mode"; }
     ok "pgcrypto: SHA-256 and random bytes through the provider, MD5 refused"
+    grep -q 'amcheck = "t"' "$W/single.log" || { cat "$W/single.log" >&2; fail "amcheck (a restore's verification, F-014 T-26) is missing"; }
+    ok "amcheck: bt_index_check available (a restore's verification)"
     docker run "${hardened[@]}" --tmpfs /tmp:uid=65532,gid=65532 --entrypoint /bin/sh "$IMAGE" -c '
       set -e
       initdb -D /tmp/pg -A trust >/dev/null 2>&1

@@ -86,7 +86,41 @@ func (o *Operator) GetCapabilities(context.Context, *lifecycle.OperatorLifecycle
 			{Type: lifecycle.OperatorOperationType_TYPE_CREATE},
 			{Type: lifecycle.OperatorOperationType_TYPE_EVALUATE},
 		},
+	}, {
+		// The full-recovery Job of a Cluster restored from this plugin
+		// (F-014 T-26): its pod runs the restore through the sidecar.
+		Group:          "batch",
+		Kind:           "Job",
+		OperationTypes: []*lifecycle.OperatorOperationType{{Type: lifecycle.OperatorOperationType_TYPE_CREATE}},
 	}}}, nil
+}
+
+// RecoveryJobRole is the job role (label cnpg.io/jobRole) of
+// CloudNativePG's recovery Job, and its main container's name.
+const RecoveryJobRole = "full-recovery"
+
+// jobRole is a Job's CloudNativePG role (its pod template's .../jobRole
+// label).
+func jobRole(job map[string]any) string {
+	labels, _ := dig(job, "spec", "template", "metadata", "labels").(map[string]any)
+	for k, v := range labels {
+		if strings.HasSuffix(k, "/jobRole") {
+			s, _ := v.(string)
+			return s
+		}
+	}
+	return ""
+}
+
+func dig(v any, path ...string) any {
+	for _, p := range path {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return nil
+		}
+		v = m[p]
+	}
+	return v
 }
 
 // LifecycleHook returns the JSON patch (RFC 6902) of an instance pod.
@@ -95,19 +129,28 @@ func (o *Operator) LifecycleHook(_ context.Context, r *lifecycle.OperatorLifecyc
 	if err := json.Unmarshal(r.GetObjectDefinition(), &obj); err != nil {
 		return nil, fmt.Errorf("pgbackup: the object: %w", err)
 	}
-	if obj["kind"] != "Pod" {
-		return &lifecycle.OperatorLifecycleResponse{}, nil
-	}
-	if !usesPlugin(r.GetClusterDefinition()) {
-		return &lifecycle.OperatorLifecycleResponse{}, nil
-	}
 	s := o.Sidecar
 	s.Env = map[string]string{}
 	for k, v := range o.Sidecar.Env {
 		s.Env[k] = v
 	}
 	s.Env[EnvDatabase] = bootstrapDatabase(r.GetClusterDefinition())
-	patch, err := s.PodPatch(obj)
+	var patch []byte
+	var err error
+	switch obj["kind"] {
+	case "Pod":
+		if !usesPlugin(r.GetClusterDefinition()) {
+			return &lifecycle.OperatorLifecycleResponse{}, nil
+		}
+		patch, err = s.PodPatch(obj)
+	case "Job":
+		if _, ok := RecoveryParams(r.GetClusterDefinition()); !ok || jobRole(obj) != RecoveryJobRole {
+			return &lifecycle.OperatorLifecycleResponse{}, nil
+		}
+		patch, err = s.JobPatch(obj)
+	default:
+		return &lifecycle.OperatorLifecycleResponse{}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -172,22 +215,34 @@ type patchOp struct {
 // container with every mount and the environment of the postgres
 // container (PGDATA, PGHOST), hardened as the operator hardens its own.
 func (s Sidecar) PodPatch(pod map[string]any) ([]byte, error) {
+	spec, _ := pod["spec"].(map[string]any)
+	return s.specPatch(spec, "/spec", "postgres")
+}
+
+// JobPatch is the same patch for CloudNativePG's full-recovery Job (F-014
+// T-26): its pod template, the sidecar beside the full-recovery container,
+// which runs the instance manager's restore.
+func (s Sidecar) JobPatch(job map[string]any) ([]byte, error) {
+	spec, _ := dig(job, "spec", "template", "spec").(map[string]any)
+	return s.specPatch(spec, "/spec/template/spec", RecoveryJobRole)
+}
+
+func (s Sidecar) specPatch(spec map[string]any, at, mainName string) ([]byte, error) {
 	if s.Image == "" {
 		return nil, errors.New("pgbackup: no sidecar image")
 	}
-	spec, _ := pod["spec"].(map[string]any)
 	if spec == nil {
 		return nil, errors.New("pgbackup: the pod has no spec")
 	}
 	containers, _ := spec["containers"].([]any)
 	main := -1
 	for i, c := range containers {
-		if m, _ := c.(map[string]any); m != nil && m["name"] == "postgres" {
+		if m, _ := c.(map[string]any); m != nil && m["name"] == mainName {
 			main = i
 		}
 	}
 	if main < 0 {
-		return nil, errors.New("pgbackup: the pod has no postgres container")
+		return nil, fmt.Errorf("pgbackup: the pod has no %s container", mainName)
 	}
 	pg := containers[main].(map[string]any)
 	var ops []patchOp
@@ -203,11 +258,11 @@ func (s Sidecar) PodPatch(pod map[string]any) ([]byte, error) {
 	_, haveVolumes := spec["volumes"]
 	addVolume := func(v map[string]any) {
 		if !haveVolumes {
-			ops = append(ops, patchOp{Op: "add", Path: "/spec/volumes", Value: []any{v}})
+			ops = append(ops, patchOp{Op: "add", Path: at + "/volumes", Value: []any{v}})
 			volumes, haveVolumes = []any{v}, true
 			return
 		}
-		ops = append(ops, patchOp{Op: "add", Path: "/spec/volumes/-", Value: v})
+		ops = append(ops, patchOp{Op: "add", Path: at + "/volumes/-", Value: v})
 		volumes = append(volumes, v)
 	}
 	if !hasVolume("plugins") {
@@ -243,9 +298,9 @@ func (s Sidecar) PodPatch(pod map[string]any) ([]byte, error) {
 	if !hasPlugins {
 		m := map[string]any{"name": "plugins", "mountPath": SocketDir}
 		if mounts == nil {
-			ops = append(ops, patchOp{Op: "add", Path: fmt.Sprintf("/spec/containers/%d/volumeMounts", main), Value: []any{m}})
+			ops = append(ops, patchOp{Op: "add", Path: fmt.Sprintf("%s/containers/%d/volumeMounts", at, main), Value: []any{m}})
 		} else {
-			ops = append(ops, patchOp{Op: "add", Path: fmt.Sprintf("/spec/containers/%d/volumeMounts/-", main), Value: m})
+			ops = append(ops, patchOp{Op: "add", Path: fmt.Sprintf("%s/containers/%d/volumeMounts/-", at, main), Value: m})
 		}
 		mounts = append(mounts, m)
 	}
@@ -301,14 +356,14 @@ func (s Sidecar) PodPatch(pod map[string]any) ([]byte, error) {
 	inits, _ := spec["initContainers"].([]any)
 	for i, c := range inits {
 		if m, _ := c.(map[string]any); m != nil && m["name"] == SidecarName {
-			ops = append(ops, patchOp{Op: "replace", Path: fmt.Sprintf("/spec/initContainers/%d", i), Value: sidecar})
+			ops = append(ops, patchOp{Op: "replace", Path: fmt.Sprintf("%s/initContainers/%d", at, i), Value: sidecar})
 			return json.Marshal(ops)
 		}
 	}
 	if inits == nil {
-		ops = append(ops, patchOp{Op: "add", Path: "/spec/initContainers", Value: []any{sidecar}})
+		ops = append(ops, patchOp{Op: "add", Path: at + "/initContainers", Value: []any{sidecar}})
 	} else {
-		ops = append(ops, patchOp{Op: "add", Path: "/spec/initContainers/-", Value: sidecar})
+		ops = append(ops, patchOp{Op: "add", Path: at + "/initContainers/-", Value: sidecar})
 	}
 	return json.Marshal(ops)
 }

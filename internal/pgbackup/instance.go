@@ -19,6 +19,7 @@ import (
 
 	"github.com/cloudnative-pg/cnpg-i/pkg/backup"
 	"github.com/cloudnative-pg/cnpg-i/pkg/identity"
+	"github.com/cloudnative-pg/cnpg-i/pkg/restore/job"
 	"github.com/cloudnative-pg/cnpg-i/pkg/wal"
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/grpc"
@@ -128,6 +129,7 @@ func NewInstanceServer(i *Instance) *grpc.Server {
 	identity.RegisterIdentityServer(s, i)
 	wal.RegisterWALServer(s, walService{i: i})
 	backup.RegisterBackupServer(s, backupService{i: i})
+	job.RegisterRestoreJobHooksServer(s, restoreService{i: i})
 	return s
 }
 
@@ -144,11 +146,14 @@ func (i *Instance) GetPluginMetadata(context.Context, *identity.GetPluginMetadat
 	return metadata(), nil
 }
 
-// GetPluginCapabilities implements Identity: the WAL and Backup services.
+// GetPluginCapabilities implements Identity: the WAL and Backup services,
+// and the restore job's hooks (F-014 T-26: the sidecar is injected into
+// CloudNativePG's full-recovery Job as well).
 func (i *Instance) GetPluginCapabilities(context.Context, *identity.GetPluginCapabilitiesRequest) (*identity.GetPluginCapabilitiesResponse, error) {
 	return &identity.GetPluginCapabilitiesResponse{Capabilities: []*identity.PluginCapability{
 		capability(identity.PluginCapability_Service_TYPE_WAL_SERVICE),
 		capability(identity.PluginCapability_Service_TYPE_BACKUP_SERVICE),
+		capability(identity.PluginCapability_Service_TYPE_RESTORE_JOB),
 	}}, nil
 }
 
@@ -176,9 +181,11 @@ func (i *Instance) connect(ctx context.Context) (*pgx.Conn, error) {
 }
 
 // setup reads the keys, opens the destination and reads the installation's
-// id from the database (none before fairctl records the installation: the
+// id: from the Cluster's recovery source when it is this plugin (a restored
+// installation, F-014 T-26: the restore job has no database to read), else
+// from the database (none before fairctl records the installation: the
 // archive then fails and PostgreSQL keeps the segment and retries).
-func (i *Instance) setup(ctx context.Context) (*Keys, fbackup.Destination, string, error) {
+func (i *Instance) setup(ctx context.Context, cluster []byte) (*Keys, fbackup.Destination, string, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if i.keys == nil {
@@ -197,6 +204,11 @@ func (i *Instance) setup(ctx context.Context) (*Keys, fbackup.Destination, strin
 				return nil, nil, "", err
 			}
 			i.dest = d
+		}
+	}
+	if i.instID == "" {
+		if p, ok := RecoveryParams(cluster); ok {
+			i.instID = p.InstallationID
 		}
 	}
 	if i.instID == "" {
@@ -262,7 +274,7 @@ func (walService) GetCapabilities(context.Context, *wal.WALCapabilitiesRequest) 
 // Archive encrypts one WAL file into its own set.
 func (ws walService) Archive(ctx context.Context, r *wal.WALArchiveRequest) (*wal.WALArchiveResult, error) {
 	i := ws.i
-	k, d, inst, err := i.setup(ctx)
+	k, d, inst, err := i.setup(ctx, r.GetClusterDefinition())
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, err.Error())
 	}
@@ -287,12 +299,19 @@ func (ws walService) Archive(ctx context.Context, r *wal.WALArchiveRequest) (*wa
 // T-26): NotFound when the archive does not hold it.
 func (ws walService) Restore(ctx context.Context, r *wal.WALRestoreRequest) (*wal.WALRestoreResult, error) {
 	i := ws.i
-	k, d, inst, err := i.setup(ctx)
+	k, d, inst, err := i.setup(ctx, r.GetClusterDefinition())
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, err.Error())
 	}
 	name := r.GetSourceWalName()
-	set, err := FindWAL(ctx, d, k.Trust(inst), inst, name)
+	var set *fbackup.Set
+	err = fbackup.ErrNotFound
+	if p, ok := RecoveryParams(r.GetClusterDefinition()); ok {
+		set, err = FindStagedWAL(ctx, d, k.Trust(inst), inst, p.RestoreID, name)
+	}
+	if errors.Is(err, fbackup.ErrNotFound) {
+		set, err = FindWAL(ctx, d, k.Trust(inst), inst, name)
+	}
 	if errors.Is(err, fbackup.ErrNotFound) {
 		return nil, status.Error(codes.NotFound, err.Error())
 	}
@@ -356,14 +375,31 @@ func stateOf(ctx context.Context, d fbackup.Destination, id string) (walState, e
 // destination holds nothing of, after any earlier complete set of the same
 // name (the same content again is success, other content a refusal) or
 // partial one (an interrupted attempt, skipped).
+//
+// An attempt signed by another key (an earlier installation's set in a
+// reused bucket, before a restore gave this one its signing key) is
+// skipped like an interrupted one.
 func ArchiveWAL(ctx context.Context, d fbackup.Destination, k *Keys, inst, release, name string, data []byte, now time.Time) (string, error) {
+	return archiveAs(ctx, d, k, inst, release, name, name, data, now)
+}
+
+// StageWAL writes a WAL file for a restore (F-014 T-26): as ArchiveWAL, in
+// the restore's own set ids (the restored installation's archive may
+// already hold sets of the same names).
+func StageWAL(ctx context.Context, d fbackup.Destination, k *Keys, inst, restoreID, release, name string, data []byte, now time.Time) (string, error) {
+	return archiveAs(ctx, d, k, inst, release, stagedName(restoreID, name), name, data, now)
+}
+
+func stagedName(restoreID, name string) string { return "restore/" + restoreID + "/" + name }
+
+func archiveAs(ctx context.Context, d fbackup.Destination, k *Keys, inst, release, idName, name string, data []byte, now time.Time) (string, error) {
 	if err := WALName(name); err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256(data)
 	digest := hex.EncodeToString(sum[:])
 	for a := range MaxWALAttempts {
-		id := WALSetID(inst, name, a)
+		id := WALSetID(inst, idName, a)
 		st, err := stateOf(ctx, d, id)
 		if err != nil {
 			return "", err
@@ -373,6 +409,9 @@ func ArchiveWAL(ctx context.Context, d fbackup.Destination, k *Keys, inst, relea
 			continue
 		case walComplete:
 			s, err := fbackup.Open(ctx, d, id, k.Trust(inst))
+			if errors.Is(err, fbackup.ErrSignature) {
+				continue
+			}
 			if err != nil {
 				return "", fmt.Errorf("pgbackup: the archived %s: %w", name, err)
 			}
@@ -406,11 +445,20 @@ func ArchiveWAL(ctx context.Context, d fbackup.Destination, k *Keys, inst, relea
 // FindWAL opens the archived set of a WAL file name (ErrNotFound when no
 // complete attempt exists), verifying its signature and binding.
 func FindWAL(ctx context.Context, d fbackup.Destination, t fbackup.Trust, inst, name string) (*fbackup.Set, error) {
+	return findAs(ctx, d, t, inst, name, name)
+}
+
+// FindStagedWAL opens a restore's staged set of a WAL file name (StageWAL).
+func FindStagedWAL(ctx context.Context, d fbackup.Destination, t fbackup.Trust, inst, restoreID, name string) (*fbackup.Set, error) {
+	return findAs(ctx, d, t, inst, stagedName(restoreID, name), name)
+}
+
+func findAs(ctx context.Context, d fbackup.Destination, t fbackup.Trust, inst, idName, name string) (*fbackup.Set, error) {
 	if err := WALName(name); err != nil {
 		return nil, err
 	}
 	for a := range MaxWALAttempts {
-		id := WALSetID(inst, name, a)
+		id := WALSetID(inst, idName, a)
 		st, err := stateOf(ctx, d, id)
 		if err != nil {
 			return nil, err
@@ -422,6 +470,9 @@ func FindWAL(ctx context.Context, d fbackup.Destination, t fbackup.Trust, inst, 
 			continue
 		}
 		s, err := fbackup.Open(ctx, d, id, t)
+		if errors.Is(err, fbackup.ErrSignature) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

@@ -2,6 +2,7 @@ package pgbackup
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -53,9 +54,9 @@ func (backupService) GetCapabilities(context.Context, *backup.BackupCapabilities
 // tablespace_map added; then the target T: the time and WAL position
 // after the backup's end, with the WAL segment holding them switched and
 // archived, so the set restores to T with the WAL archived so far.
-func (bs backupService) Backup(ctx context.Context, _ *backup.BackupRequest) (*backup.BackupResult, error) {
+func (bs backupService) Backup(ctx context.Context, r *backup.BackupRequest) (*backup.BackupResult, error) {
 	i := bs.i
-	k, d, inst, err := i.setup(ctx)
+	k, d, inst, err := i.setup(ctx, r.GetClusterDefinition())
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, err.Error())
 	}
@@ -134,15 +135,21 @@ func (i *Instance) baseBackup(ctx context.Context, d fbackup.Destination, k *Key
 	if err := c.QueryRow(ctx, "SELECT pg_walfile_name($1::pg_lsn)", endLSN).Scan(&endWAL); err != nil {
 		return nil, err
 	}
-	// T: after the backup's end; its segment switched and archived.
-	var target time.Time
-	var targetLSN, targetWAL string
-	if err := c.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&target); err != nil {
+	// T: after the backup's end; every table's rows counted at T (F-014
+	// T-26: the restore's check); its segment switched and archived.
+	counts, target, targetLSN, err := RowCountsAt(ctx, c, i.cfg.Log)
+	if err != nil {
 		return nil, err
 	}
-	if err := c.QueryRow(ctx, "SELECT pg_current_wal_insert_lsn()::text").Scan(&targetLSN); err != nil {
+	rc, err := counts.Encode()
+	if err != nil {
 		return nil, err
 	}
+	if err := w.AddFrom(ctx, fbackup.ComponentSpec{Name: ComponentRowCounts, Kind: KindRowCounts,
+		Attributes: map[string]string{MetaTargetLSN: targetLSN}}, bytes.NewReader(rc)); err != nil {
+		return nil, err
+	}
+	var targetWAL string
 	if _, err := c.Exec(ctx, "SELECT pg_switch_wal()"); err != nil {
 		return nil, fmt.Errorf("pgbackup: switching the WAL segment: %w", err)
 	}
@@ -233,6 +240,13 @@ func TarDataDir(tw *tar.Writer, root string) error {
 			return nil
 		}
 		if excludedContents[parent] && de.IsDir() {
+			// Only pg_wal keeps its subdirectories (archive_status,
+			// summaries), empty. A replication slot's directory without
+			// its state file stops recovery (PANIC), so pg_replslot and
+			// the others are left out whole, as pg_basebackup does.
+			if parent != "pg_wal" {
+				return filepath.SkipDir
+			}
 			if err := writeDir(tw, p, rel); err != nil {
 				return err
 			}

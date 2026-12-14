@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -362,6 +363,33 @@ func (k *Kube) Pod(ctx context.Context, namespace, name string) (preflight.PodSt
 	return preflight.PodState{Phase: string(p.Status.Phase), IP: p.Status.PodIP}, nil
 }
 
+// Exec runs a command in a container and returns its standard output (at
+// most limit bytes) and exit status; err is set only when the command
+// could not be run or did not end with a status. Standard error is kept
+// out of the result and the logs.
+func (k *Kube) Exec(ctx context.Context, namespace, pod, container string, command []string, limit int) ([]byte, int, error) {
+	if k.cfg == nil {
+		return nil, 0, errors.New("provision: no exec without a REST configuration")
+	}
+	req := k.cs.CoreV1().RESTClient().Post().Resource("pods").Namespace(namespace).Name(pod).SubResource("exec").
+		VersionedParams(&corev1.PodExecOptions{Container: container, Command: command, Stdout: true, Stderr: true}, scheme.ParameterCodec)
+	ex, err := remotecommand.NewSPDYExecutor(k.cfg, http.MethodPost, req.URL())
+	if err != nil {
+		return nil, 0, err
+	}
+	out := &limitWriter{n: limit}
+	err = ex.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: out, Stderr: io.Discard})
+	var exit interface{ ExitStatus() int }
+	switch {
+	case err == nil:
+		return out.b.Bytes(), 0, nil
+	case errors.As(err, &exit):
+		return out.b.Bytes(), exit.ExitStatus(), nil
+	default:
+		return nil, 0, fmt.Errorf("provision: running %s in %s/%s: %w", command[0], namespace, pod, err)
+	}
+}
+
 // limitWriter keeps at most n bytes and fails past them.
 type limitWriter struct {
 	b bytes.Buffer
@@ -417,9 +445,20 @@ func (k *Kube) Forward(ctx context.Context, namespace, service string, port int)
 		}
 	}
 	sel := metav1.FormatLabelSelector(&metav1.LabelSelector{MatchLabels: svc.Spec.Selector})
+	resolve := func(ctx context.Context) (string, int, error) {
+		return k.servicePod(ctx, namespace, service, sel, named, target)
+	}
+	if _, _, err := resolve(ctx); err != nil {
+		return "", nil, err
+	}
+	return k.forward(ctx, namespace, resolve)
+}
+
+// servicePod picks a ready pod behind a Service and the container port.
+func (k *Kube) servicePod(ctx context.Context, namespace, service, sel, named string, target int) (string, int, error) {
 	pods, err := k.cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: sel})
 	if err != nil {
-		return "", nil, err
+		return "", 0, err
 	}
 	for _, p := range pods.Items {
 		if p.Status.Phase != corev1.PodRunning || !ready(p) {
@@ -435,12 +474,12 @@ func (k *Kube) Forward(ctx context.Context, namespace, service string, port int)
 				}
 			}
 			if !found {
-				return "", nil, fmt.Errorf("provision: %s/%s: pod %s has no port named %s", namespace, service, p.Name, named)
+				return "", 0, fmt.Errorf("provision: %s/%s: pod %s has no port named %s", namespace, service, p.Name, named)
 			}
 		}
-		return k.forward(ctx, namespace, p.Name, target)
+		return p.Name, target, nil
 	}
-	return "", nil, fmt.Errorf("provision: no ready pod behind %s/%s", namespace, service)
+	return "", 0, fmt.Errorf("provision: no ready pod behind %s/%s", namespace, service)
 }
 
 // ForwardPod implements Cluster.
@@ -448,13 +487,136 @@ func (k *Kube) ForwardPod(ctx context.Context, namespace, pod string, port int) 
 	if k.cfg == nil {
 		return "", nil, errors.New("provision: no port-forward without a REST configuration")
 	}
-	return k.forward(ctx, namespace, pod, port)
+	return k.forward(ctx, namespace, func(context.Context) (string, int, error) { return pod, port, nil })
 }
 
-func (k *Kube) forward(ctx context.Context, namespace, pod string, target int) (string, func(), error) {
+// forward listens on a local port and carries each connection over a
+// port-forward to the pod resolve names. A port-forward ends when one of
+// its streams fails (client-go), and a long restore opens many
+// connections: a connection that finds it ended starts a new one, to a
+// pod resolved again, so one failure does not take every later
+// connection with it.
+func (k *Kube) forward(ctx context.Context, namespace string, resolve func(context.Context) (string, int, error)) (string, func(), error) {
+	f := &forwarder{k: k, namespace: namespace, resolve: resolve}
+	if _, err := f.current(ctx); err != nil {
+		return "", nil, err
+	}
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		f.close()
+		return "", nil, err
+	}
+	fctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go f.serve(fctx, c)
+		}
+	}()
+	stop := func() {
+		cancel()
+		_ = ln.Close()
+		f.close()
+	}
+	return ln.Addr().String(), stop, nil
+}
+
+// forwarder holds the live port-forward behind a local listener.
+type forwarder struct {
+	k         *Kube
+	namespace string
+	resolve   func(context.Context) (string, int, error)
+	mu        sync.Mutex
+	addr      string
+	done      <-chan struct{}
+	stop      func()
+}
+
+// current returns the live port-forward's address, starting one when
+// there is none or it has ended.
+func (f *forwarder) current(ctx context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.done != nil {
+		select {
+		case <-f.done:
+		default:
+			return f.addr, nil
+		}
+		f.stop()
+	}
+	pod, target, err := f.resolve(ctx)
+	if err != nil {
+		return "", err
+	}
+	addr, done, stop, err := f.k.forwardOnce(ctx, f.namespace, pod, target)
+	if err != nil {
+		return "", err
+	}
+	f.addr, f.done, f.stop = addr, done, stop
+	return addr, nil
+}
+
+// restart ends the port-forward at addr (if it is still the current one).
+func (f *forwarder) restart(addr string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.addr == addr && f.stop != nil {
+		f.stop()
+		f.done, f.stop = nil, nil
+	}
+}
+
+func (f *forwarder) close() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.stop != nil {
+		f.stop()
+		f.done, f.stop = nil, nil
+	}
+}
+
+func (f *forwarder) serve(ctx context.Context, c net.Conn) {
+	defer func() { _ = c.Close() }()
+	var up net.Conn
+	for attempt := 0; attempt < 3 && up == nil; attempt++ {
+		addr, err := f.current(ctx)
+		if err != nil {
+			time.Sleep(time.Second)
+			continue
+		}
+		var d net.Dialer
+		if up, err = d.DialContext(ctx, "tcp", addr); err != nil {
+			up = nil
+			f.restart(addr)
+		}
+	}
+	if up == nil {
+		return
+	}
+	defer func() { _ = up.Close() }()
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(up, c); closeWrite(up); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(c, up); closeWrite(c); done <- struct{}{} }()
+	<-done
+	<-done
+}
+
+func closeWrite(c net.Conn) {
+	if t, ok := c.(*net.TCPConn); ok {
+		_ = t.CloseWrite()
+	}
+}
+
+// forwardOnce starts one port-forward to a pod; done is closed when it ends.
+func (k *Kube) forwardOnce(ctx context.Context, namespace, pod string, target int) (string, <-chan struct{}, func(), error) {
 	rt, upgrader, err := spdy.RoundTripperFor(k.cfg)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	u := k.cs.CoreV1().RESTClient().Post().Resource("pods").Namespace(namespace).Name(pod).SubResource("portforward").URL()
 	dialer := spdy.NewDialer(upgrader, &http.Client{Transport: rt}, http.MethodPost, &url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path})
@@ -463,25 +625,26 @@ func (k *Kube) forward(ctx context.Context, namespace, pod string, target int) (
 	pf, err := portforward.NewOnAddressesWithContext(fctx, dialer, []string{"127.0.0.1"}, []string{"0:" + strconv.Itoa(target)}, readyCh, io.Discard, io.Discard)
 	if err != nil {
 		cancel()
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	errCh := make(chan error, 1)
-	go func() { errCh <- pf.ForwardPorts() }()
+	done := make(chan struct{})
+	go func() { errCh <- pf.ForwardPorts(); close(done) }()
 	select {
 	case <-readyCh:
 	case err := <-errCh:
 		cancel()
-		return "", nil, fmt.Errorf("provision: forwarding to %s/%s: %w", namespace, pod, err)
+		return "", nil, nil, fmt.Errorf("provision: forwarding to %s/%s: %w", namespace, pod, err)
 	case <-time.After(30 * time.Second):
 		cancel()
-		return "", nil, fmt.Errorf("provision: forwarding to %s/%s timed out", namespace, pod)
+		return "", nil, nil, fmt.Errorf("provision: forwarding to %s/%s timed out", namespace, pod)
 	}
 	ports, err := pf.GetPorts()
 	if err != nil || len(ports) != 1 {
 		cancel()
-		return "", nil, fmt.Errorf("provision: forwarding to %s/%s: no local port: %w", namespace, pod, err)
+		return "", nil, nil, fmt.Errorf("provision: forwarding to %s/%s: no local port: %w", namespace, pod, err)
 	}
-	return net.JoinHostPort("127.0.0.1", strconv.Itoa(int(ports[0].Local))), cancel, nil
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(int(ports[0].Local))), done, cancel, nil
 }
 
 func ready(p corev1.Pod) bool {

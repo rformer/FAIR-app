@@ -88,6 +88,7 @@ var kindComponents = []string{"iam", "gateway", "posture", "posture-scanner", "f
 
 type kindEnv struct {
 	t          *testing.T
+	cfgFile    string // the kind cluster's configuration (a second cluster uses it too)
 	root, tmp  string
 	name       string
 	kubeconfig string
@@ -158,6 +159,8 @@ func installKind(t *testing.T, p installParams) *installResult {
 	if prefix == "" {
 		prefix = "fair-install-"
 	}
+	// A run beside others on one machine may name its clusters apart.
+	prefix = os.Getenv("FAIR_KIND_NAME_PREFIX") + prefix
 	k := &kindEnv{t: t, root: root, tmp: tmp, name: prefix + hex.EncodeToString(suffix), kubeconfig: filepath.Join(tmp, "kubeconfig"),
 		p: p, network: "kind"}
 	if p.Cluster == clusterExisting {
@@ -194,6 +197,7 @@ func installKind(t *testing.T, p installParams) *installResult {
 			t.Fatal(err)
 		}
 		k.must(10*time.Minute, "kind", "create", "cluster", "--name", k.name, "--image", p.NodeImage, "--config", cfg, "--kubeconfig", k.kubeconfig, "--wait", "180s")
+		k.cfgFile = cfg
 		k.must(5*time.Minute, "docker", "run", "-d", "--name", reg, "--network", "kind", "-p", "127.0.0.1::5000", "--restart=no", kindRegistryImage)
 		hostPort := k.must(time.Minute, "docker", "port", reg, "5000/tcp")
 		if i := strings.Index(hostPort, "\n"); i > 0 {
@@ -203,9 +207,7 @@ func installKind(t *testing.T, p installParams) *installResult {
 		k.regHost = "127.0.0.1:" + port
 		ip := k.must(time.Minute, "docker", "inspect", "-f", `{{(index .NetworkSettings.Networks "kind").IPAddress}}`, reg)
 		k.regKind = ip + ":5000"
-		for _, n := range strings.Fields(k.must(time.Minute, "kind", "get", "nodes", "--name", k.name)) {
-			k.must(time.Minute, "docker", "exec", n, "sh", "-c", fmt.Sprintf(`mkdir -p /etc/containerd/certs.d/%[1]s && printf '[host."http://%[1]s"]\n  capabilities = ["pull", "resolve"]\n' > /etc/containerd/certs.d/%[1]s/hosts.toml`, k.regKind))
-		}
+		k.trustRegistry(k.name)
 	} else {
 		// The registry the cluster's nodes reach at p.Registry (host:port,
 		// trusted over HTTP by scripts/install-cluster.sh); published on
@@ -506,6 +508,31 @@ openshift: ` + strconv.FormatBool(p.Distribution == "openshift") + `
 	return &installResult{Preflight: pre.Report, Kube: kube, Release: objs, Decisions: d,
 		Env: k, Start: start, Tmp: tmp, DecFile: dec, Package: pkg, Vars: vars,
 		Digests: digests, KeyFile: keyFile}
+}
+
+// trustRegistry lets a kind cluster's nodes pull from the test registry
+// over HTTP.
+func (k *kindEnv) trustRegistry(cluster string) {
+	for _, n := range strings.Fields(k.must(time.Minute, "kind", "get", "nodes", "--name", cluster)) {
+		k.must(time.Minute, "docker", "exec", n, "sh", "-c", fmt.Sprintf(`mkdir -p /etc/containerd/certs.d/%[1]s && printf '[host."http://%[1]s"]\n  capabilities = ["pull", "resolve"]\n' > /etc/containerd/certs.d/%[1]s/hosts.toml`, k.regKind))
+	}
+}
+
+// secondCluster creates another kind cluster beside the first, pulling
+// from the same registry (a restore's new cluster, F-014 T-26), deleted
+// with the test; it returns its name and kubeconfig.
+func (k *kindEnv) secondCluster(suffix string) (name, kubeconfig string) {
+	name, kubeconfig = k.name+"-"+suffix, filepath.Join(k.tmp, "kubeconfig-"+suffix)
+	k.t.Cleanup(func() {
+		if os.Getenv("FAIR_KIND_KEEP") == "1" {
+			k.t.Logf("kept: kind cluster %s (kubeconfig %s)", name, kubeconfig)
+			return
+		}
+		_, _ = k.cmd(5*time.Minute, "kind", "delete", "cluster", "--name", name, "--kubeconfig", kubeconfig)
+	})
+	k.must(10*time.Minute, "kind", "create", "cluster", "--name", name, "--image", k.p.NodeImage, "--config", k.cfgFile, "--kubeconfig", kubeconfig, "--wait", "180s")
+	k.trustRegistry(name)
+	return name, kubeconfig
 }
 
 // images builds every component, pushes it and the mirrored third-party
@@ -990,5 +1017,9 @@ func (k *kindEnv) diagnose() {
 			out, _ = k.cmd(time.Minute, "kubectl", "--kubeconfig", k.kubeconfig, "-n", "fair-data", "logs", "deploy/"+d, "--all-containers", "--tail=60")
 			k.t.Logf("logs fair-data/%s:\n%s", d, out)
 		}
+		// A recovery Job's pods carry the plugin's sidecar, whose log
+		// says why a restore failed.
+		out, _ = k.cmd(time.Minute, "kubectl", "--kubeconfig", k.kubeconfig, "-n", "fair-data", "logs", "-l", "batch.kubernetes.io/job-name", "--all-containers", "--prefix", "--tail=80", "--max-log-requests=20")
+		k.t.Logf("logs fair-data jobs:\n%s", out)
 	}
 }

@@ -64,6 +64,9 @@ func (e *Env) credentials(ctx context.Context) (credentials.Summary, error) {
 	if err := e.check(); err != nil {
 		return credentials.Summary{}, err
 	}
+	if err := e.restoreCheck(); err != nil {
+		return credentials.Summary{}, err
+	}
 	d := e.Decisions
 	if d.Dependencies.OpenBao.Bundled {
 		// The custodian paths are refused before anything is generated.
@@ -72,6 +75,9 @@ func (e *Env) credentials(ctx context.Context) (credentials.Summary, error) {
 		}
 	}
 	if err := e.namespaces(ctx); err != nil {
+		return credentials.Summary{}, err
+	}
+	if err := e.restoreSecrets(ctx, credentials.StoreSecret); err != nil {
 		return credentials.Summary{}, err
 	}
 	plan, err := credentials.Plan(d)
@@ -113,6 +119,9 @@ func (e *Env) credentials(ctx context.Context) (credentials.Summary, error) {
 		if err := e.configureOpenBao(ctx); err != nil {
 			return credentials.Summary{}, err
 		}
+		if err := e.restoreSecrets(ctx, credentials.StoreOpenBao); err != nil {
+			return credentials.Summary{}, err
+		}
 	}
 	// Pass 2: everything (pass 1's groups exist and are kept).
 	sum, err := credentials.Deliver(ctx, credentials.Stores{Secrets: e.Cluster, KV: e.KV}, d, plan, e.now())
@@ -123,6 +132,9 @@ func (e *Env) credentials(ctx context.Context) (credentials.Summary, error) {
 		if st, ok := created[g.Name]; ok {
 			sum.Groups[i].State = st
 		}
+	}
+	if err := e.recoverPostgres(ctx); err != nil {
+		return sum, err
 	}
 	return sum, nil
 }
@@ -215,10 +227,17 @@ func (e *Env) dependencies(ctx context.Context) error {
 		if len(cluster) != 1 {
 			return errors.New("provision: the release's bundled PostgreSQL has no Cluster")
 		}
-		if err := e.applyThroughWebhook(ctx, cluster); err != nil {
-			return err
+		if e.Restore != nil {
+			// A restore recovers it once the buckets and keys exist
+			// (recoverPostgres).
+			e.Restore.cluster = cluster[0]
+			e.fact("postgres", "the bundled PostgreSQL's operator and webhooks applied; its Cluster waits for the recovery")
+		} else {
+			if err := e.applyThroughWebhook(ctx, cluster); err != nil {
+				return err
+			}
+			e.fact("postgres", "the bundled PostgreSQL's operator, webhooks and Cluster applied")
 		}
-		e.fact("postgres", "the bundled PostgreSQL's operator, webhooks and Cluster applied")
 	}
 	for _, ns := range bundledNamespaces(d) {
 		if ns == credentials.NSData {

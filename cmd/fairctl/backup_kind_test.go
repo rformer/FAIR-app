@@ -2,7 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -18,9 +24,11 @@ import (
 
 	"github.com/rformer/fair-app/internal/backup"
 	"github.com/rformer/fair-app/internal/backuprun"
+	"github.com/rformer/fair-app/internal/credentials"
 	"github.com/rformer/fair-app/internal/installer"
 	"github.com/rformer/fair-app/internal/objstore"
 	provisionpkg "github.com/rformer/fair-app/internal/provision"
+	"github.com/rformer/fair-app/internal/restorerun"
 )
 
 // F-014 T-24 (F-014-AC-35, AC-36, AC-37; design §3.11, D-OQ2): backups of a
@@ -42,7 +50,7 @@ import (
 //   - fairctl backup schedule, then one run of the fair-backup CronJob in
 //     the cluster, recorded as a scheduled, verified set.
 //
-// Restoring is T-26's (TestBackupRestore grows its restore half there).
+// Then F-014 T-26's restore into a new cluster (restoreHalf).
 func TestBackupRestore(t *testing.T) {
 	if os.Getenv("FAIR_TEST_BACKUP_KIND") != "1" {
 		t.Skip("FAIR_TEST_BACKUP_KIND=1 runs backups of a bundled installation on kind (needs docker and kind)")
@@ -241,6 +249,279 @@ func TestBackupRestore(t *testing.T) {
 	}
 	k.step("scheduled backup", start)
 	_ = markerAt
+
+	restoreHalf(t, ki, kube, db, src, keysDir, kr.SetID, held, report, until)
+}
+
+// restoreHalf is TestBackupRestore's F-014 T-26 half (F-014-AC-37, AC-38,
+// AC-40; design §3.11): a set at T on removable media (fairctl backup run
+// -to DIR, the database's backups embedded), a row written after T, then
+// fairctl restore into a new kind cluster from that set and the key
+// snapshot, with the key-escrow key and the backup signing public key the
+// administrator kept apart. The same installation opens there: the row at
+// T and not the one after, the licence valid, the keys the old cluster's
+// (the backup signing key aside, which a restore generates anew), the
+// audit store's object at a new version with its retention and legal
+// hold, every workload ready. Then a MAC mismatch, a failing audit
+// verification and a missing referenced object each keep it closed
+// (fairctl restore verify), each named in the report.
+func restoreHalf(t *testing.T, ki *installResult, kube *provisionpkg.Kube, db *pgx.Conn, src *provisionpkg.BackupSources, keysDir, keySet string,
+	held, report objstore.Version, until time.Time) {
+	k, start, dec, vars := ki.Env, ki.Start, ki.DecFile, ki.Vars
+	ctx := context.Background()
+	setDir := filepath.Join(ki.Tmp, "set")
+	r := fairctl(t, vars, "backup", "run", "-decisions", dec, "-kubeconfig", k.kubeconfig, "-package", ki.Package, "-to", setDir, "-output", "json")
+	if r.code != 0 {
+		k.diagnose()
+		t.Fatalf("backup run -to: exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
+	}
+	var set backuprun.Result
+	if err := json.Unmarshal([]byte(r.stdout), &set); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO public.t24_marker VALUES ('after T')"); err != nil {
+		t.Fatal(err)
+	}
+	k.step("set on removable media", start)
+
+	// What the administrator keeps apart from the sets.
+	escrow, ok, err := kube.GetSecret(ctx, credentials.NSPlatform, "fair-backup-key-escrow")
+	if err != nil || !ok {
+		t.Fatalf("the key-escrow key: %v", err)
+	}
+	escrowFile := filepath.Join(ki.Tmp, "key-escrow.key")
+	pub, err := x509.MarshalPKIXPublicKey(&src.Signer.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signingFile := filepath.Join(ki.Tmp, "backup-signing.pub")
+	for f, b := range map[string][]byte{escrowFile: escrow.Data["key-escrow.key"], signingFile: pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pub})} {
+		if err := os.WriteFile(f, b, 0o600); err != nil { // #nosec G703 -- the test's temporary directory
+			t.Fatal(err)
+		}
+	}
+	oldSecrets := map[string]map[string][]byte{}
+	cfg1, err := clientcmd.BuildConfigFromFlags("", k.kubeconfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs1, err := kubernetes.NewForConfig(cfg1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ns := range []string{credentials.NSPlatform, credentials.NSData, credentials.NSObjects} {
+		ss, err := cs1.CoreV1().Secrets(ns).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range ss.Items {
+			oldSecrets[ns+"/"+x.Name] = x.Data
+		}
+	}
+
+	// --- the new cluster ---------------------------------------------------------
+	name2, kc2 := k.secondCluster("restore")
+	k.step("new cluster "+name2, start)
+	ip := func(cluster string) string {
+		return strings.TrimSpace(k.must(time.Minute, "docker", "inspect", "-f", `{{(index .NetworkSettings.Networks "kind").IPAddress}}`, cluster+"-control-plane"))
+	}
+	raw, err := os.ReadFile(dec) // #nosec G304 -- the test's decisions
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := strings.ReplaceAll(strings.ReplaceAll(string(raw), ip(k.name)+"/32", ip(name2)+"/32"), k.name+"-", name2+"-")
+	dec2 := filepath.Join(filepath.Dir(dec), "decisions-restore.yaml")
+	if err := os.WriteFile(dec2, []byte(doc), 0o600); err != nil { // #nosec G703 -- the test's temporary directory
+		t.Fatal(err)
+	}
+	vars2 := map[string]string{"KUBECONFIG": kc2}
+	args := []string{"restore", "-decisions", dec2, "-package", ki.Package, "-key", ki.KeyFile, "-kubeconfig", kc2, "-backup", set.SetID,
+		"-from", setDir, "-keys", keysDir, "-key-set", keySet, "-escrow-key", escrowFile, "-signing-key", signingFile, "-new-cluster"}
+	// The new cluster's findings kind cannot meet (as at install), never the hard floor.
+	r = fairctl(t, vars2, "preflight", "-decisions", dec2, "-package", ki.Package, "-key", ki.KeyFile, "-kubeconfig", kc2, "-output", "json")
+	var pre preflightOutput
+	if err := json.Unmarshal([]byte(r.stdout), &pre); err != nil || pre.Report == nil {
+		t.Fatalf("preflight of the new cluster: %d %v\n%s\n%s", r.code, err, r.stdout, r.stderr)
+	}
+	for _, c := range pre.Report.Checks {
+		for _, f := range c.Findings {
+			if !f.NotAssessed && !f.HardFloor && !f.Overridden {
+				args = append(args, "-override", c.ID+":"+f.Subject+"=kind test cluster ("+c.ID+"): the end-to-end restore test only")
+			}
+		}
+	}
+
+	// A set signed by another key than the trusted one is refused first.
+	other := filepath.Join(ki.Tmp, "other.pub")
+	ok2, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	op, _ := x509.MarshalPKIXPublicKey(&ok2.PublicKey)
+	_ = os.WriteFile(other, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: op}), 0o600) // #nosec G703 -- the test's temporary directory
+	bad := append(slices.Clone(args), "-signing-key", other)
+	if r := fairctl(t, vars2, bad...); r.code == 0 || !strings.Contains(r.stderr, "signature") {
+		t.Fatalf("a restore trusting another key: exit %d\n%s", r.code, r.stderr)
+	}
+
+	began := time.Now()
+	r = fairctl(t, vars2, args...)
+	k.step("fairctl restore", start)
+	t.Logf("restore (%s):\n%s\n%s", time.Since(began).Round(time.Second), r.stdout, r.stderr)
+	k2 := &kindEnv{t: t, root: k.root, tmp: k.tmp, name: name2, kubeconfig: kc2, p: k.p, network: k.network}
+	if r.code != 0 {
+		k2.diagnose()
+		t.Fatalf("restore: exit %d", r.code)
+	}
+	for _, needle := range []string{string(escrow.Data["key-escrow.key"])} {
+		if strings.Contains(r.stdout+r.stderr, strings.TrimSpace(needle)) {
+			t.Error("the restore's output holds the key-escrow key")
+		}
+	}
+
+	// --- the same installation, at T --------------------------------------------------
+	cfg2, err := clientcmd.BuildConfigFromFlags("", kc2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs2, err := kubernetes.NewForConfig(cfg2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kube2, err := provisionpkg.NewKube(cfg2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k2.ready(ctx, cs2)
+	db2 := k2.superuser(ctx, kube2)
+	defer func() { _ = db2.Close(context.WithoutCancel(ctx)) }()
+	var rows, state, licence, inst string
+	if err := db2.QueryRow(ctx, "SELECT string_agg(v, ',' ORDER BY v) FROM public.t24_marker").Scan(&rows); err != nil || rows != "before T" {
+		t.Errorf("rows at T: %q %v", rows, err)
+	}
+	if err := db2.QueryRow(ctx, "SELECT install.state(), install.license_state(), (SELECT installation_id::text FROM install.installation)").
+		Scan(&state, &licence, &inst); err != nil || state != "open" || (licence != "valid" && licence != "expiring") || inst != installationID(ctx, t, src.DB) {
+		t.Errorf("state %q, licence %q, installation %q (%v)", state, licence, inst, err)
+	}
+	for _, typ := range []string{"restore.started", "restore.objects_mapped", "restore.verified"} {
+		var n int
+		_ = db2.QueryRow(ctx, `SELECT (SELECT count(*) FROM audit.record WHERE type = $1) + (SELECT count(*) FROM audit.intake WHERE body->>'type' = $1)`, typ).Scan(&n)
+		if n == 0 {
+			t.Errorf("no %s in the trail", typ)
+		}
+	}
+	cnpgOwn := map[string]bool{"fair-db-app": true, "fair-db-ca": true, "fair-db-replication": true}
+	for key, want := range oldSecrets {
+		ns, n, _ := strings.Cut(key, "/")
+		if strings.Contains(n, "backup-signing") || strings.Contains(n, "staging") {
+			continue
+		}
+		got, ok, err := kube2.GetSecret(ctx, ns, n)
+		if err != nil || !ok {
+			continue // the old cluster's own (CloudNativePG's certificates, service account tokens)
+		}
+		// CloudNativePG makes its own Cluster's certificates and
+		// credentials (fair-db-app, -ca, -replication) for each Cluster.
+		if cnpgOwn[n] {
+			continue
+		}
+		if strings.HasPrefix(n, "fair-") && !equalData(got.Data, want) {
+			t.Errorf("Secret %s differs from the old cluster's", key)
+		}
+	}
+	pe2 := &provisionpkg.Env{Decisions: mustDecisions(t, dec2), Cluster: kube2}
+	defer func() { _ = pe2.Close(context.WithoutCancel(ctx)) }()
+	src2, err := pe2.BackupSources(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = src2.DB.Close(context.WithoutCancel(ctx)) }()
+	var audit2, report2 *objstore.Store
+	for _, s := range src2.Stores {
+		switch s.Name {
+		case "audit-store":
+			audit2 = s.Store.(*objstore.Store)
+		case "report-store":
+			report2 = s.Store.(*objstore.Store)
+		}
+	}
+	vs, err := audit2.List(ctx, held.Key)
+	if err != nil || len(vs) != 1 {
+		t.Fatalf("the held object in the new store: %v %v", vs, err)
+	}
+	if h, err := audit2.LegalHold(ctx, vs[0].Version); err != nil || !h {
+		t.Errorf("legal hold %v %v", h, err)
+	}
+	if u, err := audit2.RetainedUntil(ctx, vs[0].Version); err != nil || u.Before(until) {
+		t.Errorf("retained until %v (want %v) %v", u, until, err)
+	}
+	k.step("restored and checked", start)
+
+	// --- the verification keeps it closed -------------------------------------------------
+	verify := func(what, check string) {
+		t.Helper()
+		r := fairctl(t, vars2, "restore", "verify", "-decisions", dec2, "-package", ki.Package, "-key", ki.KeyFile, "-kubeconfig", kc2, "-output", "json")
+		var st string
+		_ = db2.QueryRow(ctx, "SELECT install.state()").Scan(&st)
+		var rep restorerun.Report
+		_ = json.Unmarshal([]byte(r.stdout), &rep)
+		failed := false
+		for _, c := range rep.Checks {
+			failed = failed || (c.Name == check && !c.OK)
+		}
+		if r.code == 0 || st != "restoring" || !failed {
+			t.Errorf("%s: exit %d, state %s\n%s\n%s", what, r.code, st, r.stdout, r.stderr)
+		}
+	}
+	tamper := func(sql string) {
+		t.Helper()
+		if _, err := db2.Exec(ctx, "SET session_replication_role = replica; "+sql+"; RESET session_replication_role"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var orig string
+	if err := db2.QueryRow(ctx, "SELECT value::text FROM posture.setting_value WHERE key = 'session.idle_timeout' AND bu_id IS NULL").Scan(&orig); err != nil {
+		t.Fatal(err)
+	}
+	tamper(`UPDATE posture.setting_value SET value = '"1h0m0s"' WHERE key = 'session.idle_timeout' AND bu_id IS NULL`)
+	verify("a MAC mismatch", "row_macs")
+	tamper(`UPDATE posture.setting_value SET value = '` + orig + `' WHERE key = 'session.idle_timeout' AND bu_id IS NULL`)
+	tamper(`UPDATE audit.record SET body = body || '\x20'::bytea WHERE seq = 2`)
+	verify("a failing audit verification", "audit")
+	tamper(`UPDATE audit.record SET body = substring(body FROM 1 FOR length(body) - 1) WHERE seq = 2`)
+	if r := fairctl(t, vars2, "restore", "verify", "-decisions", dec2, "-package", ki.Package, "-key", ki.KeyFile, "-kubeconfig", kc2); r.code != 0 {
+		t.Fatalf("after the repairs: exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
+	}
+	// A referenced report file whose version is gone.
+	if _, err := db2.Exec(ctx, `INSERT INTO report.run (id, requested_by, bu_id, kind, formats, state, finished_at)
+		VALUES ('9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d', (SELECT id FROM iam.app_user LIMIT 1), (SELECT id FROM iam.bu LIMIT 1), 'register', '{pdf}', 'succeeded', now())`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db2.Exec(ctx, `INSERT INTO report.file (run_id, format, object_key, version_id, size, sha256)
+		VALUES ('9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d', 'pdf', $1, 'gone', 13, encode(sha256('x'), 'hex'))`, report.Key); err != nil {
+		t.Fatal(err)
+	}
+	_ = report2
+	verify("a missing object", "objects")
+	k.step("verification keeps it closed", start)
+}
+
+func mustDecisions(t *testing.T, path string) *installer.Decisions {
+	t.Helper()
+	d, err := installer.LoadDecisions(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func equalData(a, b map[string][]byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if string(b[k]) != string(v) {
+			return false
+		}
+	}
+	return true
 }
 
 func installationID(ctx context.Context, t *testing.T, db backuprun.DB) string {

@@ -1459,6 +1459,30 @@ events:
     bu: required
     attributes: [filters, formats, kind, reason, risk_count, run]
     description: "A report was requested by a holder of report.export at its business unit: its kind, scope, filters, formats and the reason, when one was given or required (F-010 T-09, AC-15, AC-16, AC-23)"
+  - type: restore.failed
+    category: system
+    severities: [high]
+    requires: [target]
+    attributes: [failed, manifest_digest, new_cluster, point_in_time, release, restore_id, set_id]
+    description: "A restore's verification did not pass (amcheck, row counts, row MACs, the audit trail's full verification or a referenced object's digest); the installation stays closed (F-014 T-26, AC-38)"
+  - type: restore.objects_mapped
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [objects, restore_id, rows, store]
+    description: "A restore re-put a store's objects and the database's references now name the versions the store gave them (audit.restore_versions, report.restore_versions; F-014 T-26, AC-37)"
+  - type: restore.started
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [key_set_id, manifest_digest, new_cluster, point_in_time, release, restore_id, set_id]
+    description: "A backup set was restored into this database (fairctl restore); the installation is closed until the restore is verified (F-014 T-26, AC-37)"
+  - type: restore.verified
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [manifest_digest, new_cluster, point_in_time, release, restore_id, set_id]
+    description: "A restore's verification passed and the installation opened again (F-014 T-26, AC-38)"
   - type: risk.currency_set
     category: configuration
     severities: [high]

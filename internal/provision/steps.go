@@ -72,51 +72,7 @@ func connConfig(addr, user, password, database string, ca []byte, serverName str
 // administrator from the decisions.
 func (e *Env) Database(ctx context.Context) error {
 	return func() error {
-		if err := e.check(); err != nil {
-			return err
-		}
-		if err := e.openBao(ctx); err != nil {
-			return err
-		}
-		dial := e.DB
-		if dial == nil {
-			dial = pgxDial
-		}
-		pg := e.Decisions.Dependencies.Postgres
-		var addr, user, password, database, server string
-		var ca []byte
-		if pg.Bundled {
-			if err := e.waitReady(ctx, "postgresql.cnpg.io/v1", "Cluster", credentials.NSData, "fair-db"); err != nil {
-				return err
-			}
-			a, stop, err := e.Cluster.Forward(ctx, credentials.NSData, "fair-db-rw", 5432)
-			if err != nil {
-				return err
-			}
-			defer stop()
-			su, err := e.entry(ctx, credentials.NSData, "fair-db-superuser")
-			if err != nil {
-				return err
-			}
-			if ca, err = secretData(ctx, e.Cluster, credentials.NSData, "fair-db-server-ca", "ca.crt"); err != nil {
-				return err
-			}
-			addr, user, password, database, server = a, string(su["username"]), string(su["password"]), "fair", "localhost"
-		} else {
-			pw, err := readDecisionFile(e.Decisions, pg.AdminPasswordFile)
-			if err != nil {
-				return err
-			}
-			if ca, err = readDecisionFile(e.Decisions, pg.CAFile); err != nil {
-				return err
-			}
-			port := pg.Port
-			if port == 0 {
-				port = 5432
-			}
-			addr, user, password, database, server = net.JoinHostPort(pg.Host, strconv.Itoa(port)), pg.AdminUser, trim(pw), pg.Database, pg.Host
-		}
-		conn, closeConn, err := dial(ctx, addr, user, password, database, ca, server)
+		conn, database, closeConn, err := e.AdminConn(ctx)
 		if err != nil {
 			return err
 		}
@@ -131,6 +87,66 @@ func (e *Env) Database(ctx context.Context) error {
 		e.fact("database roles", "asserted for database "+database+" (SCRAM-SHA-256 verifiers; no superuser, no BYPASSRLS, no login role owns objects)")
 		return nil
 	}()
+}
+
+// AdminConn connects as the database's administrator (the bundled
+// PostgreSQL's superuser through a port-forward, or the brought database's
+// administrator from the decisions), TLS verify-full; close releases the
+// connection and the forward. A restore's checks run over it (F-014 T-26).
+func (e *Env) AdminConn(ctx context.Context) (conn dbbootstrap.Conn, database string, closeConn func(), err error) {
+	if err := e.check(); err != nil {
+		return nil, "", nil, err
+	}
+	if err := e.openBao(ctx); err != nil {
+		return nil, "", nil, err
+	}
+	dial := e.DB
+	if dial == nil {
+		dial = pgxDial
+	}
+	pg := e.Decisions.Dependencies.Postgres
+	var addr, user, password, server string
+	var ca []byte
+	stop := func() {}
+	if pg.Bundled {
+		if err := e.waitReady(ctx, "postgresql.cnpg.io/v1", "Cluster", credentials.NSData, "fair-db"); err != nil {
+			return nil, "", nil, err
+		}
+		a, st, err := e.Cluster.Forward(ctx, credentials.NSData, "fair-db-rw", 5432)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		stop = st
+		su, err := e.entry(ctx, credentials.NSData, "fair-db-superuser")
+		if err != nil {
+			stop()
+			return nil, "", nil, err
+		}
+		if ca, err = secretData(ctx, e.Cluster, credentials.NSData, "fair-db-server-ca", "ca.crt"); err != nil {
+			stop()
+			return nil, "", nil, err
+		}
+		addr, user, password, database, server = a, string(su["username"]), string(su["password"]), "fair", "localhost"
+	} else {
+		pw, err := readDecisionFile(e.Decisions, pg.AdminPasswordFile)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		if ca, err = readDecisionFile(e.Decisions, pg.CAFile); err != nil {
+			return nil, "", nil, err
+		}
+		port := pg.Port
+		if port == 0 {
+			port = 5432
+		}
+		addr, user, password, database, server = net.JoinHostPort(pg.Host, strconv.Itoa(port)), pg.AdminUser, trim(pw), pg.Database, pg.Host
+	}
+	c, closeC, err := dial(ctx, addr, user, password, database, ca, server)
+	if err != nil {
+		stop()
+		return nil, "", nil, err
+	}
+	return c, database, func() { closeC(); stop() }, nil
 }
 
 // MigratorConn connects as app_migrator once step 5 has asserted the roles
@@ -363,6 +379,9 @@ func (e *Env) Chart(ctx context.Context) error {
 		}
 		if e.Helm == nil || e.ChartPath == "" {
 			return errors.New("provision: no chart to install")
+		}
+		if err := e.endRecovery(ctx); err != nil {
+			return err
 		}
 		if err := e.hookDecisions(ctx); err != nil {
 			return err

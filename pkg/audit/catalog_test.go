@@ -44,6 +44,7 @@ var sqlHelpers = map[string]int{
 	"install.emit":               0, // F-014 T-05
 	"install.license_emit":       0, // F-014 T-21
 	"install.backup_emit":        0, // F-014 T-24
+	"install.restore_emit":       0, // F-014 T-26
 }
 
 // dynamicTypes are types built at run time from a fixed set of parts.

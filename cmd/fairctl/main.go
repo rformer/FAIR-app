@@ -81,13 +81,9 @@ func init() {
 		{"backup list", "-decisions FILE [-n N]", "list the recorded backup sets", backupListCmd},
 		{"backup verify", "-decisions FILE [-dir DIR] ID", "verify a recorded backup set", backupVerifyCmd},
 		{"backup keys", "-decisions FILE -to DIR", "snapshot the key store under the key-escrow key", backupKeysCmd},
-		planned("restore", "-backup ID [-target-time T] [-new-cluster]", "restore a backup set",
-			spec{required: []string{"backup"}, flags: clusterFlags, more: func(fs *flag.FlagSet) {
-				fs.String("backup", "", "the backup set")
-				fs.String("target-time", "", "restore to this time (RFC 3339)")
-				fs.Bool("new-cluster", false, "restore into a new cluster")
-			}}),
-		planned("restore verify", "", "verify a restore before the installation opens", spec{flags: clusterFlags}),
+		{"restore", "-decisions FILE -package DIR -key FILE -backup ID -from DIR -keys DIR -key-set ID -escrow-key FILE -signing-key FILE -new-cluster [-target-time T] [-override CHECK:SUBJECT=REASON]",
+			"restore a backup set into a new cluster; the installation stays closed until it verifies", restoreCmd},
+		{"restore verify", "-decisions FILE -package DIR -key FILE", "verify the restore again; the installation opens when it passes", restoreVerifyCmd},
 		{"uninstall", "-decisions FILE", "remove the platform, keeping its data, stores, keys and backups", uninstallCmd},
 		{"decommission export", "-decisions FILE -dir DIR -api https://HOST [-api-ca FILE] -client-id ID -client-secret-file FILE -reason TEXT",
 			"take and verify the final exports before destruction", decommissionExportCmd},

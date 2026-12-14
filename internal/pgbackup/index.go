@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"time"
 
@@ -34,6 +35,10 @@ type Index struct {
 	// in order, with the timeline's history file when the timeline is
 	// above 1.
 	WAL []SetRef `json:"wal"`
+	// RowCounts are every table's rows at T (base backups since F-014
+	// T-26; absent in older indexes): the restore compares the recovered
+	// database with them.
+	RowCounts map[string]int64 `json:"row_counts,omitempty"`
 }
 
 // SetRef pins one set.
@@ -155,6 +160,25 @@ func BuildIndex(ctx context.Context, d fbackup.Destination, t fbackup.Trust, bas
 		names = append([]string{h}, names...)
 	}
 	x := &Index{Format: IndexFormat, Base: SetRef{SetID: baseSetID, ManifestDigest: base.Digest()}, TargetTime: tt.UTC(), TargetLSN: a[MetaTargetLSN], Timeline: tl}
+	if _, rc, ok := base.Manifest().Component(ComponentRowCounts); ok {
+		if rc.Kind != KindRowCounts || rc.Attributes[MetaTargetLSN] != x.TargetLSN {
+			return nil, fmt.Errorf("pgbackup: the base backup %s's row counts are not at its target", baseSetID)
+		}
+		r, err := base.Component(ctx, ComponentRowCounts)
+		if err != nil {
+			return nil, err
+		}
+		b, err := io.ReadAll(io.LimitReader(r, 64<<20))
+		_ = r.Close()
+		if err != nil {
+			return nil, err
+		}
+		counts, err := DecodeRowCounts(b)
+		if err != nil {
+			return nil, err
+		}
+		x.RowCounts = counts.Tables
+	}
 	for _, n := range names {
 		s, err := FindWAL(ctx, d, t, t.InstallationID, n)
 		if err != nil {
