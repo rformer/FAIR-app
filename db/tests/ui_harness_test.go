@@ -57,8 +57,11 @@ func TestPostureUIHarness(t *testing.T) {
 	seedPostureScenario(t, ae)
 	scenario, second := seedRiskScenario(t, e) // F-003 T-12; F-004 T-13
 
+	iss := seedInstallation(t, e) // F-014 T-32
+
 	pool := e.posturePool()
-	api := &postureapi.API{DB: pool, Authz: authz.NewCache(authz.CacheOptions{Loader: authz.DBLoader(pool), MaxAge: time.Second}), Audit: audit.NewMemory()}
+	api := &postureapi.API{DB: pool, Authz: authz.NewCache(authz.CacheOptions{Loader: authz.DBLoader(pool), MaxAge: time.Second}), Audit: audit.NewMemory(),
+		License: iss.Verifier(nil)}
 	apiHandler := api.Handler(ae.keys, nil)
 	dist := filepath.Join("..", "..", "web", "dist")
 
@@ -188,7 +191,7 @@ func TestPostureUIHarness(t *testing.T) {
 			Timeouts: func() (time.Duration, time.Duration, error) { return 30 * time.Minute, 12 * time.Hour, nil }},
 		ContextKey: ctxKey1,
 		JWT:        ae.keys,
-		Origin:     "http://localhost:8099",
+		Origin:     harnessOrigin(),
 		Upstreams:  map[string]*url.URL{"posture": up, "audit": auditUp, "risk": riskUp, "notify": nh.Upstream, "integrate": integrateUp},
 		UI:         ui,
 	}
@@ -684,4 +687,14 @@ func seedAcceptances(t *testing.T, e *env, keys *authz.LocalKeys, url string) {
 	_ = accepted("Case system outage")
 	tiers("100000", "1000000")
 	t.Log("acceptances seeded")
+}
+
+// harnessOrigin is the browser's origin for the gateway's origin check:
+// http://localhost:8099, or FAIR_UI_ORIGIN when scripts/ui-e2e.sh publishes
+// the harness on another host port.
+func harnessOrigin() string {
+	if o := os.Getenv("FAIR_UI_ORIGIN"); o != "" {
+		return o
+	}
+	return "http://localhost:8099"
 }

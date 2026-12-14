@@ -3,13 +3,18 @@ import { ApiError, send } from "../api";
 import { Badge, ConfirmAction, ReasonAction, Section, Status, useApi, type Loaded, type Tone } from "../components";
 import { approvalHref, auditHref, date, daysUntil, show } from "../links";
 import { controlStatuses } from "./controls";
+import { BackupsSection, InstallationSection, LicenceSection, PreflightSection } from "./Installation";
 import {
   API,
   type AuditTrailStatus,
+  type BackupsStatus,
   type ExceptionRow,
   type Finding,
+  type InstallationStatus,
   type K8sAccess,
+  type LicenseStatus,
   type PendingSwitch,
+  type PreflightStatus,
   type Profile,
   type RegistryEntry,
 } from "./types";
@@ -39,11 +44,16 @@ export function PosturePage() {
   const drift = useApi<{ findings: Finding[] }>(`${API}/drift?resolved_since=${encodeURIComponent(since)}`);
   const k8s = useApi<K8sAccess>(`${API}/k8s-access`);
   const auditTrail = useApi<AuditTrailStatus>(`${API}/audit-trail`);
+  // F-014 T-32 (AC-13, AC-55): the installation's status.
+  const installation = useApi<InstallationStatus>(`${API}/installation`);
+  const licence = useApi<LicenseStatus>(`${API}/license`);
+  const backups = useApi<BackupsStatus>(`${API}/backups`);
+  const preflight = useApi<PreflightStatus>(`${API}/preflight`);
 
   // Every posture route needs posture.view and none of these URLs names an
   // id, so a 404 from any of them means no access. Whichever answers first
   // decides, so sections never show their own "not found" alerts meanwhile.
-  const loads: Loaded<unknown>[] = [registry, profiles, exceptions, switches, drift, k8s, auditTrail];
+  const loads: Loaded<unknown>[] = [registry, profiles, exceptions, switches, drift, k8s, auditTrail, installation, backups, preflight];
   if (loads.some((l) => l.error instanceof ApiError && l.error.status === 404)) {
     return (
       <>
@@ -66,6 +76,10 @@ export function PosturePage() {
           <li><a href="#drift">Drift findings</a></li>
           <li><a href="#audit-trail">Audit trail</a></li>
           <li><a href="#k8s">Kubernetes access</a></li>
+          <li><a href="#installation">Installation</a></li>
+          <li><a href="#licence">Licence</a></li>
+          <li><a href="#backups">Backups</a></li>
+          <li><a href="#preflight">Preflight</a></li>
           <li><a href="#controls">Controls</a></li>
         </ul>
       </nav>
@@ -77,6 +91,10 @@ export function PosturePage() {
       <DriftSection drift={drift} />
       <AuditTrailSection status={auditTrail} />
       <K8sSection k8s={k8s} />
+      <InstallationSection status={installation} />
+      <LicenceSection status={licence} />
+      <BackupsSection status={backups} />
+      <PreflightSection status={preflight} />
       <ControlsSection registry={registry} drift={drift} k8s={k8s} />
     </>
   );

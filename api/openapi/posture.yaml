@@ -171,15 +171,35 @@ components:
         direction: { enum: [tighten, neutral, loosen] }
         approval_id: { type: string }
         warning: { type: object }
+    BackupSet:
+      type: object
+      description: "An install.backup record: never a credential (the destination is a label)"
+      required: [set_id, purpose, origin, destination, release, operator, state, started_at]
+      properties:
+        set_id: { type: string, format: uuid }
+        purpose: { enum: [data, keys] }
+        origin: { enum: [manual, scheduled] }
+        destination: { type: string, description: "The destination's label: an S3 bucket and prefix, or a directory" }
+        release: { type: string }
+        operator: { type: string, description: "operator:<name> (fairctl) or system:backup (the fair-backup CronJob)" }
+        state: { enum: [running, verified, failed] }
+        point_in_time: { type: [string, "null"], format: date-time, description: The point in time T the set restores to }
+        components: { type: [array, "null"], items: { type: object } }
+        manifest_digest: { type: [string, "null"] }
+        error: { type: [string, "null"] }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: [string, "null"], format: date-time }
   responses:
     Error: { description: Error, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
 tags:
   - { name: audit-trail, description: "Audit trail verification status (F-002)" }
+  - { name: backups, description: "Backup sets and their freshness (F-014)" }
   - { name: changes, description: "Setting change history" }
   - { name: deployment-exceptions, description: "Preflight runs and deployment exceptions (F-014)" }
   - { name: drift, description: "Drift findings" }
   - { name: exceptions, description: "Exceptions and renewals" }
   - { name: exports, description: "OSCAL exports" }
+  - { name: installation, description: "The installation, its releases and install reports (F-014)" }
   - { name: k8s-access, description: "Kubernetes-access consent" }
   - { name: license, description: "The licence (F-014)" }
   - { name: overlay, description: "The Restricted BU overlay" }
@@ -562,3 +582,85 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { description: "No installation is recorded (not_installed)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "422": { description: "The licence is refused (license_refused), with the reason: malformed, unsigned, unknown_key, key_not_valid, signature, invalid, other_installation, mode_not_permitted, not_yet_valid", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /installation:
+    get:
+      operationId: installation
+      tags: [installation]
+      summary: "The installation (identifier, mode, state), its decisions and attestations (attested, not verified), and its release records with their install reports as JSON (fair.install-report.v1) and text (F-014 T-32, AC-13, AC-55)"
+      x-permission: posture.view
+      responses:
+        "200":
+          description: "The installation; installation is null and state open before one is recorded"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state, installation, decisions, releases]
+                properties:
+                  state: { enum: [installing, open, upgrading, restoring, closed, decommissioning] }
+                  installation:
+                    type: [object, "null"]
+                    properties:
+                      installation_id: { type: string, format: uuid }
+                      customer_id: { type: string }
+                      mode: { enum: [saas, self-hosted, air-gapped] }
+                      state: { type: string }
+                      reason: { type: [string, "null"] }
+                      since: { type: string, format: date-time }
+                  decisions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string }
+                        value: {}
+                        attested: { type: boolean, description: "An attested fact: shown as attested, not verified (AC-09)" }
+                        reason: { type: [string, "null"] }
+                        operator: { type: string }
+                        recorded_at: { type: string, format: date-time }
+                  releases:
+                    type: array
+                    description: Newest first
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        release: { type: string }
+                        kind: { enum: [install, upgrade, rollback, restore] }
+                        manifest_digest: { type: string }
+                        package_digest: { type: [string, "null"] }
+                        component_definition_digest: { type: [string, "null"] }
+                        operator: { type: string }
+                        started_at: { type: string, format: date-time }
+                        finished_at: { type: [string, "null"], format: date-time }
+                        outcome: { type: [string, "null"], description: "succeeded, failed or removed; null while running" }
+                        report: { type: [object, "null"], description: The install report (fair.install-report.v1) }
+                        report_text: { type: [string, "null"], description: The install report as plain text }
+        "404": { $ref: "#/components/responses/Error" }
+  /backups:
+    get:
+      operationId: backups
+      tags: [backups]
+      summary: "The newest backup sets (at most 50), the newest verified data set and key snapshot, the last scheduled run, and the freshness of the newest verified data set against backup.max_age_hours (F-014 T-32, AC-55; design §3.11)"
+      x-permission: posture.view
+      responses:
+        "200":
+          description: Backups
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [freshness, newest_verified, newest_key_snapshot, last_scheduled, failed, sets]
+                properties:
+                  freshness:
+                    type: object
+                    properties:
+                      state: { enum: [fresh, stale, none], description: "As the drift check backup_freshness reads it: the newest verified data set by point in time against backup.max_age_hours (24 before it is registered); none: no verified data set" }
+                      max_age_hours: { type: integer }
+                      age_hours: { type: [number, "null"], description: Hours since the newest verified data set's point in time }
+                  newest_verified: { oneOf: [{ $ref: "#/components/schemas/BackupSet" }, { type: "null" }] }
+                  newest_key_snapshot: { oneOf: [{ $ref: "#/components/schemas/BackupSet" }, { type: "null" }] }
+                  last_scheduled: { oneOf: [{ $ref: "#/components/schemas/BackupSet" }, { type: "null" }], description: "The last finished data set of the fair-backup CronJob" }
+                  failed: { type: integer, description: Failed sets among those listed }
+                  sets: { type: array, items: { $ref: "#/components/schemas/BackupSet" } }
+        "404": { $ref: "#/components/responses/Error" }

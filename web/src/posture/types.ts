@@ -145,3 +145,174 @@ export interface AuditTrailStatus {
   /** Audit storage against its quota (F-002 T-20, AC-30); null until measured. */
   storage: { quota: number; used: number; percent: number; level: "ok" | "warning" | "critical" | "full"; measured_at: string } | null;
 }
+
+// F-014 T-32 (AC-13, AC-55): the installation's status.
+
+/** A finding in an install report's preflight run. */
+export interface ReportFinding {
+  check: string;
+  subject: string;
+  severity: string;
+  hard_floor: boolean;
+  overridden: boolean;
+  note?: string;
+}
+
+/** fair.install-report.v1 (docs/formats/fair-install-report-v1.md). */
+export interface InstallReport {
+  format: string;
+  release: string;
+  manifest_digest: string;
+  package_digest?: string;
+  installation_id: string;
+  customer_id: string;
+  mode: string;
+  profile: string;
+  operator: string;
+  started: string;
+  finished: string;
+  decisions: { key: string; value: Json; attested: boolean; status: string; reason?: string }[];
+  preflight: {
+    run_id: string;
+    purpose: string;
+    result: string;
+    digest: string;
+    started: string;
+    finished: string;
+    failures: ReportFinding[];
+    not_assessed: ReportFinding[];
+  }[];
+  overrides: { check: string; subject: string; reason: string; applied: boolean; refusal?: string; deployment_exception?: string }[];
+  provisioned: { step: string; items: string[] }[];
+  steps: { step: string; started?: string; finished?: string; seconds: number }[];
+  attestations: { key: string; reason: string; status: string }[];
+}
+
+export interface InstallRelease {
+  id: string;
+  release: string;
+  kind: "install" | "upgrade" | "rollback" | "restore";
+  manifest_digest: string;
+  package_digest: string | null;
+  component_definition_digest: string | null;
+  operator: string;
+  started_at: string;
+  finished_at: string | null;
+  outcome: string | null;
+  report: InstallReport | null;
+  report_text: string | null;
+}
+
+export interface InstallDecision {
+  key: string;
+  value: Json;
+  attested: boolean;
+  reason: string | null;
+  operator: string;
+  recorded_at: string;
+}
+
+/** GET /installation. */
+export interface InstallationStatus {
+  state: string;
+  installation: { installation_id: string; customer_id: string; mode: string; state: string; reason: string | null; since: string } | null;
+  decisions: InstallDecision[];
+  releases: InstallRelease[];
+}
+
+/** GET /license (F-014 T-21). */
+export interface LicenseStatus {
+  state: "valid" | "expiring" | "grace" | "limited" | "none";
+  installation_id: string | null;
+  mode: string | null;
+  license: {
+    license_id: string;
+    customer: { id: string; name: string };
+    installation_id: string;
+    modes: string[];
+    issued_at: string;
+    not_before: string;
+    not_after: string;
+    updates_until: string;
+    named_users: number | null;
+    grace_ends: string;
+    days_left: number;
+    key_id: string;
+    digest: string;
+    installed_at: string;
+    installed_by: string;
+    events: { kind: string; at: string }[];
+  } | null;
+  history: {
+    license_id: string;
+    not_before: string;
+    not_after: string;
+    digest: string;
+    installed_at: string;
+    installed_by: string;
+    superseded_at: string | null;
+  }[];
+}
+
+export interface BackupSet {
+  set_id: string;
+  purpose: "data" | "keys";
+  origin: "manual" | "scheduled";
+  destination: string;
+  release: string;
+  operator: string;
+  state: "running" | "verified" | "failed";
+  point_in_time: string | null;
+  components: { name: string; kind: string }[] | null;
+  manifest_digest: string | null;
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+/** GET /backups. */
+export interface BackupsStatus {
+  freshness: { state: "fresh" | "stale" | "none"; max_age_hours: number; age_hours: number | null };
+  newest_verified: BackupSet | null;
+  newest_key_snapshot: BackupSet | null;
+  last_scheduled: BackupSet | null;
+  failed: number;
+  sets: BackupSet[];
+}
+
+/** A deployment exception (F-014 T-16): a preflight override. */
+export interface DeploymentException {
+  exception_id: string;
+  check_id: string;
+  check_source: string;
+  subject: string;
+  severity: string;
+  controls: string[];
+  reason: string;
+  operator?: string;
+  preflight_run?: string;
+  release?: string;
+  owner_id: string;
+  approved_by: string;
+  created_at: string;
+  expires_at: string;
+  renewed_from?: string;
+  state: "active" | "expired" | "renewed" | "superseded";
+  recheck_requested_at?: string;
+  recheck?: "pending" | "passed" | "failing" | "unverified";
+}
+
+/** GET /preflight. */
+export interface PreflightStatus {
+  runs: {
+    run_id: string;
+    release: string;
+    purpose: string;
+    started_at: string;
+    finished_at: string;
+    result: string;
+    digest: string;
+    recorded_at: string;
+  }[];
+  deployment_exceptions: DeploymentException[];
+}

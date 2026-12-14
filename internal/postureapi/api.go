@@ -104,6 +104,9 @@ var routes = []route{
 	// F-014 T-21: the licence.
 	{"GET", "/license", (*API).licenseStatus},
 	{"PUT", "/license", (*API).putLicense},
+	// F-014 T-32: the installation and its backups.
+	{"GET", "/installation", (*API).installation},
+	{"GET", "/backups", (*API).backups},
 }
 
 // Routes lists "METHOD /path" of every route (for the OpenAPI document).
