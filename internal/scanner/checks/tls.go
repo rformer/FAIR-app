@@ -123,6 +123,9 @@ func ProbeTLS(ctx context.Context, cfg Config, addr, host string) TLSProbe {
 func probeEndpoint(ctx context.Context, cfg Config, addr, host string) probeResult {
 	var res probeResult
 	conn, err := cfg.dial(ctx, addr)
+	if err == nil && conn == nil { // a Dial that gave neither (F-014 T-28: never hand tls.Client a nil connection)
+		err = errors.New("no connection")
+	}
 	if err != nil {
 		res.add("low", "unreachable: "+err.Error())
 		return res

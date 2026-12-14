@@ -424,6 +424,12 @@ func TestBundledManifests(t *testing.T) {
 		!strings.HasPrefix(fmt.Sprint(dig(db, "spec", "imageName")), DefaultRegistry+"/fair-postgres:"+PostgresMajor+"@sha256:") {
 		t.Errorf("Cluster fair-db: %v", dig(db, "spec"))
 	}
+	// TLS 1.2 suites ECDHE AES-GCM only (PostgreSQL's default admits CBC; F-014 T-28's upgrade preflight found it)
+	for _, s := range strings.Split(fmt.Sprint(dig(db, "spec", "postgresql", "parameters", "ssl_ciphers")), ":") {
+		if !strings.HasPrefix(s, "ECDHE-") || !strings.Contains(s, "-GCM-") {
+			t.Errorf("Cluster fair-db: ssl_ciphers admits %q", s)
+		}
+	}
 	if hba := anyStrings(dig(db, "spec", "postgresql", "pg_hba")); len(hba) < 2 || hba[0] != "hostnossl all all 0.0.0.0/0 reject" || hba[1] != "hostnossl all all ::/0 reject" {
 		t.Errorf("Cluster fair-db: pg_hba %v does not refuse plain connections first", hba)
 	}

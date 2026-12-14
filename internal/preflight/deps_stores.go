@@ -248,6 +248,9 @@ func runNATSTLS(ctx context.Context, in Input) (scanner.Result, error) {
 				return d.dial(ctx, addr)
 			}
 			conn, _, _, err := natsHello(ctx, d, addr)
+			if err == nil && conn == nil { // a read timeout: natsHello saw no INFO line this time
+				err = errors.New("no INFO line from the server on a second connection")
+			}
 			return conn, err
 		}}, addr, host)
 		for _, p := range probe.Problems {

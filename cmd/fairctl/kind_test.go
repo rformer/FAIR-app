@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -94,9 +95,10 @@ type kindEnv struct {
 	regKind    string // the registry from kind's nodes (<ip>:5000)
 	// F-014 T-33: the install matrix's parameters (matrix_test.go).
 	p       installParams
-	network string        // the docker network of the registry, crane and brought dependencies
-	brought *broughtDeps  // the brought dependencies, when p.Deps is brought
-	timings installTiming // the steps' durations against the NFRs
+	key     *ecdsa.PrivateKey // the release key of every package the test writes (F-014 T-28)
+	network string            // the docker network of the registry, crane and brought dependencies
+	brought *broughtDeps      // the brought dependencies, when p.Deps is brought
+	timings installTiming     // the steps' durations against the NFRs
 }
 
 func (k *kindEnv) cmd(timeout time.Duration, name string, args ...string) (string, error) {
@@ -502,7 +504,8 @@ openshift: ` + strconv.FormatBool(p.Distribution == "openshift") + `
 	k.noSecrets(ctx, cs, d, kv, shares, outputs, logFile)
 	k.step("no-secrets scan", start)
 	return &installResult{Preflight: pre.Report, Kube: kube, Release: objs, Decisions: d,
-		Env: k, Start: start, Tmp: tmp, DecFile: dec, Package: pkg, Vars: vars}
+		Env: k, Start: start, Tmp: tmp, DecFile: dec, Package: pkg, Vars: vars,
+		Digests: digests, KeyFile: keyFile}
 }
 
 // images builds every component, pushes it and the mirrored third-party
@@ -626,8 +629,27 @@ func (k *kindEnv) layout(dir, repo, digest string, withChildren bool) {
 
 // release writes the signed package and the pinned key.
 func (k *kindEnv) release(digests map[string]string) (pkg, keyFile string) {
+	return k.releaseAs(kindPackage{Version: kindRelease}, digests)
+}
+
+// kindPackage is a release package of the kind test's images under a
+// version (F-014 T-28: TestUpgradeInstaller re-packages the same images as
+// later releases, with their upgrade window, entitlement date and notes).
+type kindPackage struct {
+	Version            string
+	UpgradeFrom        []string // default releasetest's
+	MinorFirstReleased string   // default releasetest's
+	Notes              string   // notes/<version>.md, when set
+}
+
+// releaseAs writes the signed package of a version; every package of one
+// test is signed by the same release key (k.key, written to release.pub).
+func (k *kindEnv) releaseAs(kp kindPackage, digests map[string]string) (pkg, keyFile string) {
 	t := k.t
-	key := rt.NewKey(t)
+	if k.key == nil {
+		k.key = rt.NewKey(t)
+	}
+	key, version := k.key, kp.Version
 	images := map[string]string{}
 	var imgs, mirrors []rt.Image
 	src := filepath.Join(k.tmp, "layouts")
@@ -635,8 +657,10 @@ func (k *kindEnv) release(digests map[string]string) (pkg, keyFile string) {
 		repo := fleet.DefaultRegistry + "/fair-" + c
 		images[c] = repo + "@" + digests[c]
 		dir := filepath.Join(src, c)
-		k.layout(dir, "fair/fair-"+c, digests[c], true)
-		imgs = append(imgs, rt.Image{Component: c, Repository: repo, Source: dir, Provenance: rt.DefaultProvenance(kindRelease)})
+		if _, err := os.Stat(filepath.Join(dir, "index.json")); err != nil {
+			k.layout(dir, "fair/fair-"+c, digests[c], true)
+		}
+		imgs = append(imgs, rt.Image{Component: c, Repository: repo, Source: dir, Provenance: rt.DefaultProvenance(version)})
 	}
 	l, err := fleet.LoadThirdParty(filepath.Join(k.root, "deploy", "third-party-images.json"))
 	if err != nil {
@@ -646,7 +670,9 @@ func (k *kindEnv) release(digests map[string]string) (pkg, keyFile string) {
 	copies := map[string]fleet.Copy{}
 	for _, m := range l.Images {
 		dir := filepath.Join(src, "mirror-"+m.Name)
-		k.layout(dir, "fair/mirror/"+m.Name, m.Digest(), false)
+		if _, err := os.Stat(filepath.Join(dir, "index.json")); err != nil {
+			k.layout(dir, "fair/mirror/"+m.Name, m.Digest(), false)
+		}
 		ref := mirror[m.Image]
 		mirrors = append(mirrors, rt.Image{Component: m.Name, Repository: strings.Split(ref, "@")[0], Source: dir})
 		copies[m.Name] = fleet.Copy{Source: m.Repository() + "@" + m.Digest(), Staging: ref, Release: ref}
@@ -680,8 +706,8 @@ func (k *kindEnv) release(digests map[string]string) (pkg, keyFile string) {
 	// the encoded manifest.
 	chart := func(manifest []byte) map[string][]byte {
 		sum := sha256.Sum256(manifest)
-		chartSrc := filepath.Join(k.tmp, "chart-src")
-		o := fleet.ChartOptions{Options: fleet.Options{Release: kindRelease, Images: images, Deploy: filepath.Join(k.root, "deploy", "k8s"),
+		chartSrc := filepath.Join(k.tmp, "chart-src-"+version)
+		o := fleet.ChartOptions{Options: fleet.Options{Release: version, Images: images, Deploy: filepath.Join(k.root, "deploy", "k8s"),
 			Keys: filepath.Join(k.root, "deploy", "k8s", "keys"), Mirror: mirror}, Hooks: kindHooks(k.root),
 			Bundled: filepath.Join(k.root, "deploy", "bundled"), Registry: fleet.DefaultRegistry, ManifestDigest: hex.EncodeToString(sum[:]),
 			Manifest: manifest, Platforms: platforms}
@@ -692,7 +718,7 @@ func (k *kindEnv) release(digests map[string]string) (pkg, keyFile string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tgzDir := filepath.Join(k.tmp, "chart-tgz")
+		tgzDir := filepath.Join(k.tmp, "chart-tgz-"+version)
 		if err := os.MkdirAll(tgzDir, 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -704,11 +730,15 @@ func (k *kindEnv) release(digests map[string]string) (pkg, keyFile string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return map[string][]byte{"chart/" + chartgate.ChartFile(kindRelease): chartBytes}
+		return map[string][]byte{"chart/" + chartgate.ChartFile(version): chartBytes}
 	}
-	pkg = filepath.Join(k.tmp, "fair-"+kindRelease+"-airgap")
-	rt.Build(t, pkg, rt.Release{Key: key, Release: kindRelease, Images: imgs, Mirrors: mirrors, Package: true,
-		Files: map[string][]byte{preflight.PlatformsFile: platforms}, FilesOf: chart,
+	files := map[string][]byte{preflight.PlatformsFile: platforms}
+	if kp.Notes != "" {
+		files["notes/"+version+".md"] = []byte(kp.Notes)
+	}
+	pkg = filepath.Join(k.tmp, "fair-"+version+"-airgap")
+	rt.Build(t, pkg, rt.Release{Key: key, Release: version, UpgradeFrom: kp.UpgradeFrom, MinorFirstReleased: kp.MinorFirstReleased, Images: imgs, Mirrors: mirrors, Package: true,
+		Files: files, FilesOf: chart,
 		Amend: func(m *releasemanifest.Manifest) {
 			m.RBAC, m.Mirrors = rbac, ms
 			v, err := releasemanifest.EngineValidationFromRecord(m.Images[releasemanifest.EngineComponent], record)

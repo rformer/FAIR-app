@@ -336,11 +336,29 @@ func md5Refused(ctx context.Context, conn *pgx.Conn, query string) (refused bool
 	if err == nil {
 		return false, ""
 	}
-	var pe *pgconn.PgError
-	if errors.As(err, &pe) && (strings.Contains(pe.Message, "could not compute") || strings.Contains(strings.ToLower(pe.Message), "fips")) {
+	if fipsRefusal(err) {
 		return true, ""
 	}
 	return false, "MD5 could not be tested: " + pgError(err)
+}
+
+// fipsRefusal reports whether a server error is MD5 refused by OpenSSL in
+// FIPS mode: md5() answers "could not compute ... hash"; pgcrypto's
+// digest() answers SQLSTATE 22023 'Cannot use "md5": Cipher cannot be
+// initialized' (seen on the bundled image).
+func fipsRefusal(err error) bool {
+	var pe *pgconn.PgError
+	if !errors.As(err, &pe) {
+		return false
+	}
+	msg := strings.ToLower(pe.Message)
+	switch {
+	case strings.Contains(msg, "could not compute"), strings.Contains(msg, "fips"):
+		return true
+	case pe.Code == "22023" && strings.Contains(msg, "cannot be initialized"):
+		return true
+	}
+	return false
 }
 
 // --- postgres_roles ----------------------------------------------------------

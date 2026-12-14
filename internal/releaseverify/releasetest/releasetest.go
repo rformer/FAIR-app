@@ -7,6 +7,7 @@
 package releasetest
 
 import (
+	"cmp"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -120,6 +121,11 @@ type Release struct {
 	// manifest (a chart that carries it and its SHA-256, F-014 T-18d),
 	// written and listed like Files.
 	FilesOf func(manifest []byte) map[string][]byte
+	// UpgradeFrom and MinorFirstReleased are the package manifest's upgrade
+	// window and entitlement date (F-014 T-28; default v1.0.0, v1.1.0 and
+	// 2026-11-01).
+	UpgradeFrom        []string
+	MinorFirstReleased string
 }
 
 // Written is what Build wrote.
@@ -229,9 +235,12 @@ func Build(t testing.TB, dir string, r Release) *Written {
 	write(t, filepath.Join(dir, releaseverify.ChecksumsFile), []byte(sb.String()))
 	write(t, filepath.Join(dir, releaseverify.ChecksumsFile+".sig"), Sign(t, r.Key, []byte(sb.String())))
 	if r.Package {
+		if r.UpgradeFrom == nil {
+			r.UpgradeFrom = []string{"v1.0.0", "v1.1.0"}
+		}
 		pm := &releaseverify.PackageManifest{
 			Format: releaseverify.PackageFormat, Release: r.Release, SourceDate: "2026-11-20T10:00:00Z",
-			MinorFirstReleased: "2026-11-01", UpgradeFrom: []string{"v1.0.0", "v1.1.0"},
+			MinorFirstReleased: cmp.Or(r.MinorFirstReleased, "2026-11-01"), UpgradeFrom: r.UpgradeFrom,
 		}
 		for _, c := range sortedKeys(all) {
 			pm.Images = append(pm.Images, releaseverify.PackageImage{Component: c, Image: all[c]})

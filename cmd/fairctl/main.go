@@ -73,12 +73,9 @@ func init() {
 		planned("report", "", "print the install report", spec{flags: clusterFlags}),
 		{"license install", "-decisions FILE [-reason TEXT] LICENSE_FILE", "verify a licence file offline and apply it at once", licenseInstallCmd},
 		{"license show", "-decisions FILE", "show the licence's state and dates", licenseShowCmd},
-		planned("upgrade", "-package DIR [-override CHECK:SUBJECT=REASON]", "upgrade to the package's release",
-			spec{required: []string{"package"}, flags: clusterFlags, more: func(fs *flag.FlagSet) {
-				pkgFlag(fs)
-				fs.Var(&multi{}, "override", "proceed past a failed check: CHECK:SUBJECT=REASON (repeatable)")
-			}}),
-		planned("rollback", "", "roll back to the previous release's images", spec{flags: clusterFlags}),
+		{"upgrade", "-package DIR -key FILE -decisions FILE [-override CHECK:SUBJECT=REASON] [-plan] [-take-backup=false]",
+			"upgrade to the package's release (run with that release's fairctl)", upgradeCmd},
+		{"rollback", "-decisions FILE -reason TEXT", "roll back to the previous release's images (the schema stays upgraded)", rollbackCmd},
 		{"backup run", "-decisions FILE [-to DIR] [-package DIR] | -in-cluster", "take a backup set at T now and verify it", backupRunCmd},
 		{"backup schedule", "-decisions FILE [-cron SPEC] [-image REF]", "create or change the fair-backup CronJob", backupScheduleCmd},
 		{"backup list", "-decisions FILE [-n N]", "list the recorded backup sets", backupListCmd},

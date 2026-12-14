@@ -814,12 +814,36 @@ events:
     requires: [target]
     attributes: [from_step]
     description: "An interrupted install was resumed from the first step not done (F-014 T-18a, AC-12)"
+  - type: install.rolled_back
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [from_release, reason, release_id, to_release, upgrade_id]
+    description: "The installation was rolled back to the previous release's images on the upgraded schema (fairctl rollback, helm rollback); both releases recorded (F-014 T-28, AC-33, AC-34)"
   - type: install.saas_recorded
     category: configuration
     severities: [high]
     requires: [target]
     attributes: [installation_id, instance, release, release_id]
     description: "A SaaS instance's installation was recorded by the fleet's migration Job (mode saas, the instance's installation, its licence, MAC key and seed) and opened (F-014 T-34b, OQ16)"
+  - type: install.upgrade_completed
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [from_release, release_id, to_release]
+    description: "An upgrade completed: roles, keys, buckets, streams, migrations and the chart applied; both releases recorded (F-014 T-28, AC-31, AC-34)"
+  - type: install.upgrade_failed
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [failed_step, from_release, release_id, to_release]
+    description: "An upgrade failed at a step; the installation is open again and fairctl rollback returns to the previous release's images (F-014 T-28, AC-33, AC-34)"
+  - type: install.upgrade_started
+    category: configuration
+    severities: [high]
+    requires: [target]
+    attributes: [from_release, manifest_digest, release_id, to_release]
+    description: "An upgrade started after its checks passed (verification, preflight, entitlement, backup, deployment exceptions); both releases recorded (F-014 T-28, AC-30, AC-34)"
   - type: integration.changed
     category: configuration
     severities: [high]

@@ -192,7 +192,7 @@ func installCmd(e *env, args []string) int {
 		if err != nil {
 			return err
 		}
-		rep, err := runPreflight(ctx, d, got, ko, preflight.PurposeInstall, d.Mode, r.AllOverrides())
+		rep, err := runPreflight(ctx, d, got, ko, preflight.PurposeInstall, d.Mode, r.AllOverrides(), nil)
 		if err != nil {
 			return err
 		}

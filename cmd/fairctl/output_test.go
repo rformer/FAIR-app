@@ -118,7 +118,8 @@ func TestFairctlOutput(t *testing.T) {
 
 	for _, c := range commands {
 		if c.name == "verify" || c.name == "version" || c.name == "preflight" || c.name == "install" || c.name == "install remove" ||
-			c.name == "license install" || c.name == "license show" || strings.HasPrefix(c.name, "backup ") { // their own tests
+			c.name == "license install" || c.name == "license show" || strings.HasPrefix(c.name, "backup ") ||
+			c.name == "upgrade" || c.name == "rollback" { // their own tests
 			continue
 		}
 		t.Run(c.name, func(t *testing.T) {

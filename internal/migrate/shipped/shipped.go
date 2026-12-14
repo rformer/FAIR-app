@@ -96,6 +96,20 @@ func Run(ctx context.Context, conn *pgx.Conn) (migrate.Result, error) {
 	return migrate.Run(ctx, conn, migrations, rel)
 }
 
+// Plan reads what Run would do over conn (app_migrator), changing nothing
+// (`iam migrate -plan`; fairctl upgrade, F-014 T-28).
+func Plan(ctx context.Context, conn *pgx.Conn) (migrate.Plan, error) {
+	migrations, err := Migrations()
+	if err != nil {
+		return migrate.Plan{}, err
+	}
+	rel, err := Release()
+	if err != nil {
+		return migrate.Plan{}, err
+	}
+	return migrate.PlanRun(ctx, conn, migrations, rel)
+}
+
 // Event is the db.migrated event of a run, by actor: high when the
 // permission catalog changed (admins are notified, F-001 AC-57).
 func Event(res migrate.Result, actor string) audit.Event {

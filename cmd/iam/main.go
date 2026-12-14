@@ -52,6 +52,9 @@ func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "migrate":
+			if len(os.Args) > 2 && (os.Args[2] == "-plan" || os.Args[2] == "--plan") {
+				os.Exit(runMigratePlan(os.Stdout)) // F-014 T-28
+			}
 			os.Exit(runMigrate())
 		case "worker":
 			os.Exit(runWorker())

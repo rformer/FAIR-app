@@ -221,6 +221,10 @@ type installResult struct {
 	DecFile string
 	Package string
 	Vars    map[string]string
+	// Digests are the images pushed to the test registry and KeyFile the
+	// pinned release key (TestUpgradeInstaller re-packages them, F-014 T-28).
+	Digests map[string]string
+	KeyFile string
 }
 
 // installTiming are a leg's durations.

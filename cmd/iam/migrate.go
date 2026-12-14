@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"crypto/fips140"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -158,6 +160,50 @@ func saasOnce(ctx context.Context, env string, s *installdb.SaaS) (installdb.Saa
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	return s.Run(ctx, conn)
+}
+
+// runMigratePlan implements `iam migrate -plan` (F-014 T-28; design
+// §3.10): the pending migrations, the release's profile packages and the
+// active profile's package changes, as one JSON document on out, applying
+// nothing. Same environment as `iam migrate`.
+func runMigratePlan(out io.Writer) int {
+	env := os.Getenv("FAIR_ENV")
+	if env == "" {
+		env = "production"
+	}
+	if (os.Getenv("FAIR_REQUIRE_FIPS") != "false" || env == "production") && !fips140.Enabled() {
+		fmt.Fprintln(os.Stderr, "iam migrate -plan: FIPS 140 mode is required but not enabled")
+		return 1
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	cfg, err := migrate.ConnConfig(env, os.Getenv("FAIR_MIGRATOR_PASSWORD_FILE"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "iam migrate -plan:", err)
+		return 1
+	}
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "iam migrate -plan: connect:", err)
+		return 1
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	p, err := shipped.Plan(ctx, conn)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "iam migrate -plan:", err)
+		if errors.Is(err, migrate.ErrChecksum) {
+			return exitChecksum
+		}
+		return 1
+	}
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(p); err != nil {
+		return 1
+	}
+	return 0
 }
 
 func migrateOnce(ctx context.Context, env string) (migrate.Result, error) {

@@ -131,9 +131,18 @@ func NewWriter(o Options) (*Writer, error) {
 const minNeedle = 16
 
 // forbid adds a key's raw, base64 and hex forms to what the plaintext is
-// searched for.
+// searched for, of the key as given and without surrounding whitespace (a
+// key file's newline). Both: a binary key may begin or end with a byte
+// that counts as whitespace, and the encodings of the trimmed key are not
+// part of the full key's.
 func (w *Writer) forbid(k []byte) {
-	k = bytes.TrimSpace(k)
+	w.forbidExact(k)
+	if t := bytes.TrimSpace(k); len(t) != len(k) {
+		w.forbidExact(t)
+	}
+}
+
+func (w *Writer) forbidExact(k []byte) {
 	if len(k) < minNeedle {
 		return
 	}

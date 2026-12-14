@@ -89,6 +89,7 @@ type verified struct {
 	checks    *releasemanifest.Manifest // the manifest the checks compare with
 	chart     string                    // the chart archive's path
 	platforms *preflight.Platforms
+	pkg       *releaseverify.PackageManifest // the signed package manifest (upgrade window, entitlement: F-014 T-28)
 	// The digests the install records (install.begin_install); the
 	// component definition's from the signed package manifest (F-014 T-29).
 	manifestDigest, packageDigest, componentDefinitionDigest string
@@ -133,7 +134,7 @@ func verifyPackage(pkg, keyFile string) (*verified, error) {
 	if err != nil {
 		return nil, failed(exitRefused, installer.CodeRefused, "the package manifest: "+err.Error())
 	}
-	v := &verified{dir: pkg, manifest: m}
+	v := &verified{dir: pkg, manifest: m, pkg: pm}
 	for _, f := range pm.Files {
 		if f.Path == preflight.PlatformsFile {
 			b, err := os.ReadFile(filepath.Join(pkg, preflight.PlatformsFile)) // #nosec G304 -- the verified package
@@ -181,7 +182,10 @@ func kubeOptions(e *env, fs *flag.FlagSet) kube.KubeconfigOptions {
 // runs every check over the cluster read through ko with the release
 // applied, read only (design §3.7).
 func runPreflight(ctx context.Context, d *installer.Decisions, v *verified, ko kube.KubeconfigOptions, purpose, mode string,
-	overrides []preflight.Override) (*preflight.Report, error) {
+	overrides []preflight.Override, deps *preflight.Dependencies) (*preflight.Report, error) {
+	if deps == nil {
+		deps = preflight.DependenciesFrom(d)
+	}
 	objs, err := preflight.RenderChart(v.chart, installer.ChartValues(d), false)
 	if errors.Is(err, preflight.ErrValues) {
 		return nil, failed(exitUsage, installer.CodeInvalidDecisions, "the decisions do not give the chart's values: "+err.Error())
@@ -211,7 +215,7 @@ func runPreflight(ctx context.Context, d *installer.Decisions, v *verified, ko k
 	rep, err := preflight.Run(ctx, preflight.Options{Live: live, Objects: objs, Scope: s.Scope,
 		Config:  checks.Config{Manifest: v.checks, PSADefault: s.PSADefault, IngressEndpoints: s.IngressEndpoints},
 		Release: v.manifest.Release, Purpose: purpose, Mode: mode, Profile: d.Profile, Overrides: overrides, Cluster: cl,
-		Dependencies: preflight.DependenciesFrom(d)})
+		Dependencies: deps})
 	if errors.Is(err, preflight.ErrUnreachable) {
 		return nil, failed(installer.ExitUnreachable, installer.CodeUnreachable, err.Error())
 	} else if err != nil {
@@ -280,7 +284,7 @@ func preflightCmd(e *env, args []string) int {
 	for _, ov := range d.Overrides {
 		overrides = append(overrides, preflight.Override{Check: ov.Check, Subject: ov.Subject, Reason: ov.Reason})
 	}
-	rep, err := runPreflight(context.Background(), d, v, kubeOptions(e, fs), preflight.PurposeCheck, *mode, overrides)
+	rep, err := runPreflight(context.Background(), d, v, kubeOptions(e, fs), preflight.PurposeCheck, *mode, overrides, nil)
 	if err != nil {
 		return report(out, name, err)
 	}
@@ -453,6 +457,8 @@ func writePreflight(out *installer.Output, r *preflight.Report, rec *preflight.R
 		}
 	}
 	out.Fact("result", r.Result)
-	out.Fact("run", rec.RunID)
-	out.Fact("digest", rec.Digest)
+	if rec != nil { // fairctl upgrade -plan records no run
+		out.Fact("run", rec.RunID)
+		out.Fact("digest", rec.Digest)
+	}
 }

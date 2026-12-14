@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "fairctl-rollback.schema.json",
+  "title": "fairctl rollback -output json",
+  "description": "F-014 T-28 (design §3.10, AC-33, AC-34): the rollback's release record and both releases. The previous release's images run on the upgraded schema; the schema before the upgrade comes back only by restore. A refusal prints fairctl-error.schema.json.",
+  "type": "object",
+  "required": ["command", "ok", "release_id", "from", "to"],
+  "additionalProperties": false,
+  "properties": {
+    "command": { "const": "rollback" },
+    "ok": { "const": true },
+    "release_id": { "type": "string" },
+    "from": { "type": "string", "description": "the upgraded release left" },
+    "to": { "type": "string", "description": "the previous release returned to" }
+  }
+}

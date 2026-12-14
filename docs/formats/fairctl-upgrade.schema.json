@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "fairctl-upgrade.schema.json",
+  "title": "fairctl upgrade -output json",
+  "description": "F-014 T-28 (design §3.10, AC-29 to AC-34): the upgrade's plan and result. With -plan, planned_only is true and nothing changed. When the new release's preflight refuses, ok is false, report is null, and preflight and error say why (exit 1); every other refusal or failure prints fairctl-error.schema.json. The preflight report is fair.preflight-report.v1 (fair-preflight-report-v1.md).",
+  "type": "object",
+  "required": ["command", "ok", "report"],
+  "additionalProperties": false,
+  "properties": {
+    "command": { "const": "upgrade" },
+    "ok": { "type": "boolean" },
+    "report": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["from", "to", "resumed", "notes", "plan", "backup", "backup_taken", "consent", "interruption", "applied_migrations", "already_current", "planned_only"],
+          "additionalProperties": false,
+          "properties": {
+            "from": { "type": "string", "description": "the running release" },
+            "to": { "type": "string", "description": "the package's release" },
+            "resumed": { "type": "boolean", "description": "an unfinished upgrade to the same release continued" },
+            "notes": {
+              "type": ["array", "null"],
+              "description": "the release notes of every release crossed (from < release <= to), oldest first",
+              "items": {
+                "type": "object",
+                "required": ["release", "text"],
+                "additionalProperties": false,
+                "properties": { "release": { "type": "string" }, "text": { "type": "string" } }
+              }
+            },
+            "plan": {
+              "type": "object",
+              "description": "iam migrate -plan: pending migrations, the release's profile packages, the active profile and the settings its newer package changes",
+              "required": ["pending_migrations", "applied", "packages", "profile_changes"],
+              "properties": {
+                "pending_migrations": { "type": "array", "items": { "type": "string" } },
+                "applied": { "type": "integer", "minimum": 0 },
+                "packages": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["package", "state"],
+                    "properties": { "package": { "type": "string" }, "state": { "enum": ["new", "loaded"] } }
+                  }
+                },
+                "active_profile": { "type": "string" },
+                "newer_profile": { "type": "string" },
+                "profile_changes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["key", "change"],
+                    "properties": { "key": { "type": "string" }, "change": { "enum": ["added", "removed", "changed"] } }
+                  }
+                }
+              }
+            },
+            "backup": { "type": "string", "description": "the verified data set relied on (within 24 hours) or taken" },
+            "backup_taken": { "type": "boolean" },
+            "consent": { "type": "string", "description": "what the upgrade records for the scanner's Kubernetes-access consent (empty: nothing)" },
+            "interruption": { "type": "string", "description": "the expected interruption (writes pause while migrations run)" },
+            "release_id": { "type": "string", "description": "the upgrade's release record (install.release)" },
+            "applied_migrations": { "type": ["array", "null"], "items": { "type": "string" } },
+            "already_current": { "type": "boolean" },
+            "planned_only": { "type": "boolean" },
+            "writes_paused_seconds": { "type": "number", "minimum": 0, "description": "how long mutations answered 503 upgrading (the NFR: at most 900)" }
+          }
+        }
+      ]
+    },
+    "preflight": { "type": "object", "description": "the new release's preflight report (purpose upgrade)" },
+    "error": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": { "code": { "type": "string" }, "message": { "type": "string" } }
+    }
+  }
+}
