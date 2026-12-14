@@ -50,7 +50,9 @@ func seedInstallation(t *testing.T, e *env) *licensetest.Issuer {
 	recordTestBackup(t, e, "33333333-3333-4333-8333-333333333333", "data", "scheduled", 6*time.Hour, "the backup bucket refused the write")
 	recordTestBackup(t, e, "44444444-4444-4444-8444-444444444444", "data", "manual", 2*time.Hour, "")
 	renewal := iss.Issue(t, licensetest.License("lic-renewal", testInstallation, time.Now().Add(2*365*24*time.Hour)))
-	if err := os.WriteFile(harnessLicenseFile, renewal, 0o600); err != nil {
+	// Readable by the browser run, which is another user than the harness's
+	// container; the file is a throwaway test licence, not a secret.
+	if err := os.WriteFile(harnessLicenseFile, renewal, 0o644); err != nil { //nolint:gosec // G306: see above
 		t.Fatal(err)
 	}
 	t.Log("installation seeded")
