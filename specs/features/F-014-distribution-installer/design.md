@@ -174,6 +174,7 @@ F-014 turns F-012's signed release into something a customer installs, upgrades,
 
 ### 3.16 Application status and accessibility (AC-13, AC-55)
 The Posture page (`web/src/posture`) gains an **Installation** section (the install report, releases, attested facts marked "attested, not verified"), **Licence** (state, dates, customer, installation identifier, install a renewed licence with `license.manage`), **Backups** (newest verified set, schedule, failures) and **Preflight** (latest runs and deployment exceptions), served by the Posture API under `posture.view` (OQ15). Playwright and axe cover them (`web/e2e/installation.spec.ts`).
+- **Backups section (T-32, accepted 2026-12-14).** It shows freshness, the newest verified data set and key snapshot, the last scheduled run and its outcome, and the sets. It does not show the CronJob's cron expression: no table records it, and recording it is left to a later change if wanted.
 
 ### 3.17 Release pipeline and the install matrix (AC-02, AC-03, AC-05, AC-06, AC-42; OQ14)
 - **Release jobs:** `chart` (`releasegen chart`, push to staging, sign), `package` (`releasegen package`, Zarf create, sign), `matrix` (`releasegen responsibility-matrix`, `docs`); `release-checklist` gains `-chart` (every option combination rendered with the Helm SDK; F-015's checks over each render with a compliant cluster fixture give no findings; images and RBAC equal the release manifest) and `-package` (every manifest image and file present and listed); `publish` copies the chart and uploads the package.
