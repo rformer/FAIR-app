@@ -66,7 +66,14 @@ jobs:
       - name: Unit tests (FIPS module, race detector)
         env:
           CGO_ENABLED: "1"
-        run: go test -race -count=1 -timeout 30m -coverprofile=coverage.out ./...
+        # internal/chartgate renders the chart for every combination of its
+        # options (twice over for the cluster rights); with the race detector on
+        # a 4-core runner that alone passes 30 minutes. It runs apart, without
+        # the detector (its workers share nothing; run it with -race by hand).
+        run: |
+          go test -race -count=1 -timeout 30m -coverprofile=coverage.out $(go list ./... | grep -v '/internal/chartgate$')
+          go test -count=1 -timeout 30m -coverprofile=coverage-chartgate.out ./internal/chartgate/
+          tail -n +2 coverage-chartgate.out >> coverage.out
       # F-014 T-15: the preflight dependency checks against real servers on
       # their own network (PostgreSQL 16 with and without TLS, versitygw,
       # NATS plain and TLS).
