@@ -198,6 +198,7 @@ func TestPostureUIHarness(t *testing.T) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /dev/smtp", nh.ServeDev)
+	mux.HandleFunc("GET /dev/{$}", demoIndex(e))
 	mux.HandleFunc("GET /dev/ready", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	mux.HandleFunc("GET /dev/as/{user}", func(w http.ResponseWriter, r *http.Request) {
 		id := e.adminQuery("SELECT id FROM iam.app_user WHERE email = '" + r.PathValue("user") + "@example.test'")
@@ -221,7 +222,7 @@ func TestPostureUIHarness(t *testing.T) {
 	defer func() { _ = srv.Close() }()
 	t.Log("HARNESS READY on :8099")
 	stop := filepath.Join("..", "..", "web", ".harness-stop")
-	deadline := time.Now().Add(20 * time.Minute)
+	deadline := time.Now().Add(harnessLifetime())
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(stop); err == nil {
 			_ = os.Remove(stop)

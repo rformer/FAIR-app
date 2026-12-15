@@ -46,6 +46,7 @@ docker run -d --name "$NAME-harness" --network "$NETWORK" -p "$PORT:8099" \
   -v "$HOSTPATH:/src" -v fair-gocache:/root/.cache -v fair-gomod:/go/pkg/mod -v "$NAME-engine:/run/engine" -w /src \
   -e PGHOST="$PG" -e PGUSER=postgres -e PGPASSWORD=pgtest -e FAIR_TEST_PG=1 -e FAIR_UI_HARNESS=1 -e GOFLAGS=-buildvcs=false \
   -e FAIR_UI_ENGINE_SOCKET=/run/engine/engine.sock -e FAIR_UI_ORIGIN="$FAIR_UI_URL" \
+  -e FAIR_UI_HARNESS_MINUTES="${FAIR_UI_HARNESS_MINUTES:-}" \
   fair-dbtest go test -count=1 -timeout 30m -v -run '^TestPostureUIHarness$' ./db/tests/ >/dev/null
 cleanup() {
   touch "$ROOT/web/.harness-stop"
@@ -66,6 +67,15 @@ for _ in $(seq 1 150); do
   sleep 2
 done
 curl -fsS "$FAIR_UI_URL/dev/ready" >/dev/null
+
+# scripts/demo.sh: leave the harness running for a person to use, not Playwright.
+if [ "${FAIR_UI_DEMO:-}" = 1 ]; then
+  echo
+  echo "FAIR demo is running: $FAIR_UI_URL/dev/  (sign in as a seeded user)"
+  echo "Test data and a stand-in sign-in; not the installer. Press Ctrl-C to stop."
+  docker wait "$NAME-harness" >/dev/null || true
+  exit 0
+fi
 
 cd web
 npx playwright install chromium >/dev/null
