@@ -139,7 +139,7 @@ F-014 is how a customer runs the platform inside their own boundary (constitutio
 | Bundled Keycloak | Not deployed | Optional | Optional |
 
 ## Control mapping (NIST SP 800-53r5)
-To be proposed with the tasks.
+CM-2, CM-6, CM-7, CM-14, SI-7, SR-4, SR-11, SA-5, CA-7, CP-9, CP-10, IA-5, SC-8, SC-12, SC-13, SC-28, AU-9, AU-11, MP-6.
 
 ## Out of scope
 - The SaaS fleet's provisioning, delivery, rollouts and backups (F-012).

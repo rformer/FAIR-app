@@ -126,9 +126,7 @@ func TestMissingStatements(t *testing.T) {
 	}
 }
 
-// The repository: every approved feature with Done tasks has statements,
-// except F-014, whose statements are its task T-36 (until then a release
-// is refused, as AC-44 requires). When T-36 lands, F-014 leaves this list.
+// The repository: every approved feature with Done tasks has statements.
 func TestRepositoryMissingStatements(t *testing.T) {
 	fs, err := Features(root)
 	if err != nil {
@@ -147,8 +145,6 @@ func TestRepositoryMissingStatements(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, m := range missing {
-		if m != "F-014" {
-			t.Errorf("%s has implemented tasks and no statements", m)
-		}
+		t.Errorf("%s has implemented tasks and no statements", m)
 	}
 }

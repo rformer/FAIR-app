@@ -85,6 +85,9 @@ func TestF013Statements(t *testing.T) { checkFeature(t, "F-013", "F-013-control-
 
 func TestF012Statements(t *testing.T) { checkFeature(t, "F-012", "F-012-platform-engineering") }
 
+// F-014 T-36: F-014's statements.
+func TestF014Statements(t *testing.T) { checkFeature(t, "F-014", "F-014-distribution-installer") }
+
 // The features build one valid component definition: one control
 // implementation per feature, so a control both state (CM-6, CM-7) appears
 // once in each.

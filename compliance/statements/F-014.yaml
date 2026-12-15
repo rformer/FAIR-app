@@ -1,0 +1,379 @@
+# NIST SP 800-53 Rev 5 control implementation statements for F-014
+# (distribution, installer and licensing), task T-36. Source for the
+# platform's OSCAL component definition; checked by internal/compliance
+# tests: the controls are exactly F-014's control mapping, every evidence
+# path and test exists, and the OSCAL output validates against the pinned
+# schema.
+#
+# responsibility, per deployment mode (ADR-005):
+#   provider  the platform (and, in SaaS, the vendor operating it) meets it
+#   shared    the platform provides the mechanism; the customer operates it
+#   customer  the customer meets it
+# customer: what the customer does wherever the responsibility is shared
+# or customer. Evidence tests are "<package dir>:<test name>".
+#
+# The bundled dependencies' own part of each control is in
+# compliance/dependencies.yaml and the responsibility matrix; these
+# statements cover the platform's distribution, installer and licensing.
+feature: F-014
+title: Distribution, installer and licensing
+status: approved # signed off by Robert Former, 2026-12-14
+controls:
+  - id: cm-2
+    responsibility: { saas: provider, self-hosted: shared, air-gapped: shared }
+    statement: >-
+      Every release publishes one baseline: the signed release manifest
+      names each image by digest, the chart and the air-gap package are
+      rendered from the same source as the SaaS fleet artifact (equal by
+      test), and the chart's values schema is closed, so an installation's
+      configuration is a recorded set of values. The installer records
+      every install-time decision and attested fact in the install log, the
+      install report and the fair-install-decisions ConfigMap, and the
+      database holds the release it runs (install.running_release).
+    customer: >-
+      Keep your decisions file and the install report under your own
+      configuration management; they are the record of your installation's
+      baseline.
+    evidence:
+      code: [internal/fleet/chart.go, internal/installer/decisions.go, internal/installrun/record.go, internal/installrun/report.go,
+             db/migrations/0172_install_identity.sql]
+      tests: ["internal/fleet:TestChartMatchesFleet", "internal/fleet:TestChartValuesSchema", "internal/installer:TestDecisionsStrict",
+              "internal/installrun:TestInstallReport", "db/tests:TestInstallRecords"]
+
+  - id: cm-6
+    responsibility: { saas: provider, self-hosted: shared, air-gapped: shared }
+    statement: >-
+      The chart keeps the hardening of the reference manifests (non-root,
+      read-only root filesystem, dropped capabilities, restricted pod
+      security, default-deny network policies) and offers no value that
+      weakens it: the chart gate renders every combination of the schema's
+      switches and runs F-015's deployment checks over each. The installer
+      runs the same checks as a preflight before anything is deployed; a
+      failure on the hard floor cannot be overridden, and any other
+      override becomes an expiring deployment exception with an owner, a
+      reason and an approver.
+    customer: >-
+      Run the preflight on your cluster, record a reason for each override,
+      and renew or remove deployment exceptions before they expire.
+    evidence:
+      code: [internal/chartgate/chartgate.go, internal/preflight/preflight.go, internal/preflight/hardfloor.go, internal/preflight/exceptions.go,
+             db/migrations/0171_deployment_exceptions.sql]
+      tests: ["internal/chartgate:TestChartOptionsPassChecks", "internal/chartgate:TestGateRefuses", "internal/preflight:TestOverridesAndHardFloor",
+              "internal/preflight:TestPreflightMatchesDrift", "db/tests:TestDeploymentExceptions", "db/tests:TestSTRIDEF014Overrides"]
+
+  - id: cm-7
+    responsibility: { saas: provider, self-hosted: shared, air-gapped: shared }
+    statement: >-
+      The platform's workloads are the least functionality the release
+      needs: distroless or minimal images and egress opened only for the
+      services that need it (the notify and integrate services, and the
+      scanner's platform TLS ports). In air-gapped mode the preflight
+      refuses a cluster whose platform namespaces can reach beyond the
+      private ranges, and no installer command makes an outbound
+      connection.
+    customer: >-
+      Keep your cluster's network policy enforced, and in air-gapped mode
+      supply the internal address ranges the platform may reach.
+    evidence:
+      code: [internal/preflight/egress.go, internal/preflight/netprobe.go, internal/fleet/chart.go]
+      tests: ["internal/preflight:TestNoEgress", "internal/preflight:TestNetworkProbe", "cmd/fairctl:TestSTRIDEF014NoEgress",
+              "internal/fleet:TestBundledChecks"]
+
+  - id: cm-14
+    responsibility: { saas: provider, self-hosted: shared, air-gapped: shared }
+    statement: >-
+      Nothing is installed or upgraded from a release that fails
+      verification: fairctl verifies the cosign signatures with the pinned
+      release key, the signed release manifest, SHA256SUMS, the package
+      manifest, and each image's content, SPDX and SLSA attestations
+      offline before it changes anything, and the same checks run in SaaS
+      admission. The chart and package carry no image by tag.
+    customer: >-
+      Obtain the release key out of band, pin it, and install only a
+      package that fairctl verify accepts.
+    evidence:
+      code: [internal/releaseverify/verify.go, internal/releaseverify/package.go, cmd/fairctl/verify.go, internal/airgap/build.go]
+      tests: ["internal/releaseverify:TestVerifyMatchesVerifyRelease", "internal/releaseverify:TestSTRIDEF014Verify", "cmd/fairctl:TestVerifyPinnedKey",
+              "internal/airgap:TestPackageRefuses", "internal/chartgate:TestPackageGateRefuses"]
+
+  - id: si-7
+    responsibility: { saas: provider, self-hosted: shared, air-gapped: shared }
+    statement: >-
+      Integrity is checked at each hand-over: the verifier above, the
+      package's files against the signed package manifest, a backup set's
+      signed manifest and every chunk's digest and authentication tag
+      before any plaintext is released, and licences against the vendor's
+      licence key. After a restore the installation stays closed until the
+      database's consistency check, the posture rows' MACs, the audit
+      trail's full verification and every referenced object's digest pass.
+    customer: >-
+      Do not bypass the verification commands; keep the backup signing
+      public key for restores.
+    evidence:
+      code: [internal/backup/reader.go, internal/restorerun/restorerun.go, internal/license/verify.go, internal/airgap/layout.go]
+      tests: ["internal/backup:TestRoundTrip", "internal/backup:TestManifestStrict", "internal/license:TestVerifyRefusesAltered",
+              "internal/airgap:TestPackageContents", "db/tests:TestSTRIDEF014Restore"]
+
+  - id: sr-4
+    responsibility: { saas: provider, self-hosted: shared, air-gapped: shared }
+    statement: >-
+      Provenance of the platform is published with every release: SPDX
+      SBOMs checked complete for every image, SLSA build provenance, and
+      the signed release manifest. Third-party and bundled images are
+      pinned by digest to their publisher's exact identity, mirrored and
+      re-signed with the release key, and the manifest's mirrors list
+      records the source of each. The bundled dependencies are rebuilt from
+      pinned sources (deploy/bundled/sources.json), each input by checksum.
+    customer: >-
+      Verify the release before use, and for dependencies you bring, hold
+      their provenance yourself.
+    evidence:
+      code: [internal/releaseverify/manifest.go, deploy/bundled/sources.json, deploy/third-party-images.json, internal/pincheck/pincheck.go]
+      tests: ["internal/releaseverify:TestMirrors", "internal/releaseverify:TestManifestMatchesReleasemanifest", "internal/airgap:TestReleaseJobs",
+              "internal/airgap:TestExtractImages"]
+
+  - id: sr-11
+    responsibility: { saas: provider, self-hosted: shared, air-gapped: shared }
+    statement: >-
+      Counterfeit and tampered components are refused at install: an image
+      whose digest, signature or attestation does not match the signed
+      manifest, a chart that differs from its own manifest or runs another
+      image, and a package whose files differ from its manifest all fail
+      the chart gate and the installer's verification before anything is
+      deployed.
+    customer: >-
+      Pull the platform's images only from your mirrored registry after the
+      package has been verified.
+    evidence:
+      code: [internal/chartgate/chartgate.go, internal/releaseverify/layout.go, internal/airgap/layout.go]
+      tests: ["internal/chartgate:TestPackageGateRefuses", "internal/chartgate:TestPackageGate", "internal/releaseverify:TestLayoutConventions",
+              "internal/airgap:TestPackageRefuses"]
+
+  - id: sa-5
+    responsibility: { saas: provider, self-hosted: provider, air-gapped: provider }
+    statement: >-
+      Every release ships its documentation with it, versioned and
+      readable offline: install guides per supported distribution and
+      bundled dependency, air-gapped, sizing, hardening with a STIG-style
+      checklist, licensing, upgrade, backup and restore, uninstall, and one
+      entry per preflight check generated from the code. The site is built
+      and checked by releasegen (links, accessibility), tested against the
+      code where a guide restates it, and placed in the air-gap package.
+    evidence:
+      code: [internal/docsite/docsite.go, docs/install/preflight-checks.md, docs/install/hardening.md, docs/install/backup-restore.md]
+      tests: ["internal/preflight:TestPreflightChecksDocumented", "internal/docsite:TestHardeningChecklist", "internal/docsite:TestDistributionGuides",
+              "internal/docsite:TestDependencyGuides"]
+
+  - id: ca-7
+    responsibility: { saas: provider, self-hosted: shared, air-gapped: shared }
+    statement: >-
+      Continuous monitoring covers the installation's own health: the
+      deployment scanner and the preflight use the same checks by the same
+      rules, a deployment exception that expires is re-checked and opens a
+      high drift finding when the check still fails, the backup freshness
+      check opens findings when the newest verified backup or the last
+      scheduled run is out of bounds, and the licence's expiry, grace and
+      limited transitions are recorded once with their events and notify
+      the Platform Admins. The Posture page shows installation, licence,
+      backup and preflight status.
+    customer: >-
+      Act on the findings and notices, and keep the scanner's Kubernetes
+      access consent current.
+    evidence:
+      code: [db/migrations/0177_backup_freshness.sql, db/migrations/0173_license.sql, internal/preflight/preflight.go]
+      tests: ["db/tests:TestBackupFreshness", "db/tests:TestLicenseStates", "internal/preflight:TestPreflightMatchesDrift", "db/tests:TestPostureAPIInstallationStatus"]
+
+  - id: cp-9
+    responsibility: { saas: provider, self-hosted: shared, air-gapped: shared }
+    statement: >-
+      fairctl backs up the database (base backups and continuous WAL from
+      the bundled cluster's backup plugin), every object store with each
+      object's retention and legal hold, and the configuration, on a
+      schedule and on demand, to an S3 bucket, a directory or removable
+      media. Each set is encrypted under a key the customer holds and
+      signed; the key store is snapshotted apart under a separate
+      key-escrow key. Backups are verified on read and their state is
+      recorded; a stale or failed backup opens a finding. In SaaS the
+      backups are F-012's (point-in-time recovery, copy to a second
+      region).
+    customer: >-
+      Choose the destination and schedule, hold the backup key and the
+      key-escrow key apart from the backups, and test restores with the
+      drill record format.
+    evidence:
+      code: [internal/backup/writer.go, internal/backuprun/backuprun.go, internal/backuprun/cronjob.go, db/migrations/0176_backups.sql]
+      tests: ["internal/backuprun:TestRunSetAtT", "internal/backuprun:TestCronJob", "internal/backup:TestDirectoryDestination", "internal/pgbackup:TestArchiveWAL",
+              "db/tests:TestBackupRecords", "db/tests:TestBackupFreshness"]
+
+  - id: cp-10
+    responsibility: { saas: provider, self-hosted: shared, air-gapped: shared }
+    statement: >-
+      fairctl restore rebuilds the same installation on a new cluster at a
+      backup set's point in time: it verifies the key snapshot and the data
+      set first, restores the key store, recovers the bundled database to
+      the recorded position, re-puts objects with their recorded retention
+      and holds, and keeps the installation closed (503
+      installation_closed) until the checks pass. The restore is recorded
+      with its declared audit gap. The release pipeline restores a
+      representative installation on kind.
+    customer: >-
+      Provide the new cluster, the key-escrow key and the backup signing
+      key; restore a brought database to the recorded point yourself;
+      rehearse the procedure in docs/operations/restore-drill.md.
+    evidence:
+      code: [internal/restorerun/restorerun.go, cmd/fairctl/restore.go, db/migrations/0178_restores.sql, db/migrations/0175_audit_restore_gap.sql]
+      tests: ["internal/restorerun:TestRecoveryCluster", "cmd/fairctl:TestRestoreCommandLine", "cmd/fairctl:TestBackupRestore", "db/tests:TestRestoreRecords",
+              "db/tests:TestSTRIDEF014Restore", "db/tests:TestInstallState"]
+
+  - id: ia-5
+    responsibility: { saas: provider, self-hosted: shared, air-gapped: shared }
+    statement: >-
+      The installer generates every credential and key itself, in Go, with
+      the FIPS module: database role passwords stored as SCRAM-SHA-256
+      verifiers (the bootstrap script receives no password), signing and
+      database-context keys, NATS and object-store credentials, and
+      certificates. Credentials are delivered only to the key store (an
+      OpenBao KV path or a Kubernetes Secret), never printed, logged,
+      written to the decisions file or the install report (a scan of every
+      output enforces it), and an interrupted install resumes without
+      regenerating them.
+    customer: >-
+      Protect the key store and the unseal custodians' shares, choose the
+      OpenBao or Secrets store at install, and rotate with iam keys rotate
+      on your schedule.
+    evidence:
+      code: [internal/credentials/generate.go, internal/credentials/deliver.go, internal/dbbootstrap/dbbootstrap.go, internal/credentials/needles.go]
+      tests: ["internal/credentials:TestSTRIDEF014NoSecrets", "internal/credentials:TestResumeNeverRegenerates", "internal/dbbootstrap:TestRunSendsOneScriptWithoutPasswords",
+              "internal/dbbootstrap:TestScramKeysRFC7677", "internal/installer:TestDecisionsRefuseSecrets"]
+
+  - id: sc-8
+    responsibility: { saas: provider, self-hosted: shared, air-gapped: shared }
+    statement: >-
+      The preflight and the chart enforce transport protection on every
+      platform connection: PostgreSQL reached over verified TLS 1.2 or
+      later (the bundled cluster refuses connections without TLS), NATS
+      and the object stores with TLS 1.2 or later. Plaintext on any
+      platform connection is on the hard floor and cannot be overridden.
+      The bundled dependencies are configured with the installation's
+      certificates, and the CA clients trust is delivered with the
+      credentials.
+    customer: >-
+      For dependencies you bring, serve them with certificates the
+      platform's CA file verifies and TLS 1.2 or later.
+    evidence:
+      code: [internal/preflight/deps_postgres.go, internal/preflight/deps_stores.go, internal/credentials/nats.go]
+      tests: ["internal/preflight:TestPostgresTLSProbe", "internal/preflight:TestNATSTLSProbe", "internal/preflight:TestObjectStoreChecks",
+              "internal/credentials:TestCertificates", "internal/credentials:TestNATSAuth"]
+
+  - id: sc-12
+    responsibility: { saas: provider, self-hosted: shared, air-gapped: shared }
+    statement: >-
+      Keys are established and managed by the platform's own tooling: the
+      installer generates them in the FIPS module, delivers them through
+      the chosen key store with per-service access, and resumes without
+      regeneration; the bundled OpenBao is initialized and unsealed by
+      Shamir shares held by named custodians or a KMS, with the root token
+      held in memory only and revoked at the end of each run; backup keys
+      are generated at install with their public halves recorded in the
+      database and the private halves never stored by the platform; the
+      licence signing key lives in a KMS and its public keys are embedded
+      in the release.
+    customer: >-
+      Hold the backup key, the key-escrow key and the unseal shares as your
+      key-management plan requires, and rotate them with the documented
+      commands.
+    evidence:
+      code: [internal/provision/baoinit.go, internal/credentials/openbao.go, internal/backuprun/keys.go, internal/license/keys.go]
+      tests: ["internal/provision:TestBundledOpenBaoShamir", "internal/provision:TestBundledOpenBaoCustodianRefusals", "internal/credentials:TestOpenBaoKeyStore",
+              "internal/backuprun:TestKeys", "internal/license:TestVerifyRotatedKey"]
+
+  - id: sc-13
+    responsibility: { saas: provider, self-hosted: shared, air-gapped: shared }
+    statement: >-
+      Every cryptographic operation in the installer and the distribution
+      tooling uses the Go FIPS 140-3 module (GOFIPS140=v1.0.0): release and
+      licence signatures (ECDSA P-256 with SHA-256), backup encryption
+      (AES-256-GCM, HKDF-SHA-256, AES-GCM key wrap), SCRAM-SHA-256
+      verifiers, and certificates. The bundled PostgreSQL runs the OpenSSL
+      FIPS provider and the bundled Keycloak runs in FIPS strict mode, and
+      the preflight refuses a database or node not in FIPS mode unless the
+      customer attests it, which is recorded.
+    customer: >-
+      Run FIPS-enabled nodes, and for a PostgreSQL you bring, attest its
+      FIPS-validated cryptography at install.
+    evidence:
+      code: [internal/backup/crypto.go, internal/license/verify.go, internal/dbbootstrap/dbbootstrap.go, internal/preflight/deps_postgres.go]
+      tests: ["internal/backup:TestKeyFiles", "internal/license:TestVerifyAccepts", "internal/preflight:TestFIPSRefusal", "internal/dbbootstrap:TestVerifierFormat"]
+
+  - id: sc-28
+    responsibility: { saas: provider, self-hosted: shared, air-gapped: shared }
+    statement: >-
+      Backups and the key snapshot are encrypted before they leave the
+      installation (AES-256-GCM per chunk under a per-component data key
+      wrapped by the customer's key), and the writer refuses any component
+      whose plaintext contains a wrapping, signing or escrow key. The
+      preflight checks that Kubernetes Secrets are encrypted at rest (or
+      that OpenBao is the key store) and that the audit and report stores
+      meet their requirements. In SaaS, F-012's per-purpose KMS keys
+      encrypt the stores.
+    customer: >-
+      Encrypt the volumes and buckets your cluster provides; enable
+      Kubernetes Secrets encryption at rest or use OpenBao; keep the
+      backup key apart from the backups.
+    evidence:
+      code: [internal/backup/crypto.go, internal/backup/writer.go, internal/preflight/cluster.go, internal/preflight/deps_stores.go]
+      tests: ["internal/backup:TestNoKeyMaterialInDataSet", "internal/backup:TestSTRIDEF014BackupConfidentiality", "internal/preflight:TestSecretStore",
+              "internal/preflight:TestObjectStoreChecks"]
+
+  - id: au-9
+    responsibility: { saas: provider, self-hosted: shared, air-gapped: shared }
+    statement: >-
+      The audit trail survives backup and restore without losing its
+      protection: backups keep each write-once audit object's retention
+      and legal hold, a restore re-puts them with retention never shorter,
+      and a restore that returns the trail to a point before checkpoints
+      already sent to the SIEM or the write-once store declares the lost
+      checkpoints as a gap that the Verifier and fair-audit-verify accept
+      only when the outside copies verify and chain; an undeclared gap
+      still fails verification.
+    customer: >-
+      Keep your SIEM and write-once copies; they are the evidence a restore
+      gap is checked against.
+    evidence:
+      code: [db/migrations/0175_audit_restore_gap.sql, internal/audit/restoregap.go, internal/restorerun/restorerun.go]
+      tests: ["db/tests:TestSTRIDEF014RestoreGap", "db/tests:TestRestoreGapUndeclared", "db/tests:TestRestoreGapWORMCopies", "db/tests:TestRestoreRecords"]
+
+  - id: au-11
+    responsibility: { saas: provider, self-hosted: shared, air-gapped: shared }
+    statement: >-
+      Audit retention is kept through the lifecycle: backups carry each
+      object's retain-until date and legal hold, restores re-apply them,
+      and decommissioning takes a final evidence export of the whole trail
+      before anything is destroyed. Destruction is a separate step that
+      refuses a legal hold or unfinished retention.
+    customer: >-
+      Decide your retention period, and destroy the audit store only after
+      it.
+    evidence:
+      code: [internal/decommission/exports.go, internal/decommission/destroy.go, internal/backuprun/backuprun.go, internal/restorerun/restorerun.go]
+      tests: ["internal/decommission:TestTakeExports", "internal/decommission:TestSTRIDEF014Decommission", "db/tests:TestDecommissionFinalRun",
+              "internal/backuprun:TestRunSetAtT"]
+
+  - id: mp-6
+    responsibility: { saas: provider, self-hosted: shared, air-gapped: shared }
+    statement: >-
+      Uninstalling removes the platform's workloads and cluster objects
+      and keeps the database, stores, keys and audit data. Data is
+      destroyed only by a separate decommissioning step that names the
+      installation and needs confirmation; destruction deletes every
+      object version and key, and the signed decommissioning record states
+      what was destroyed and when, what is kept and why, and what the
+      customer must still sanitize (volumes, snapshots, backups, media).
+    customer: >-
+      Sanitize the storage media, volume snapshots and backups the
+      platform does not control, following your media-sanitization policy
+      (NIST SP 800-88), and keep the decommissioning record.
+    evidence:
+      code: [internal/decommission/destroy.go, internal/decommission/record.go, cmd/fairctl/decommission.go, db/migrations/0180_decommission.sql]
+      tests: ["internal/decommission:TestSTRIDEF014Decommission", "internal/decommission:TestDecommissionRecord", "internal/provision:TestUninstallKeepsData",
+              "internal/provision:TestDecommissionKeys", "db/tests:TestDecommissionRecords"]
