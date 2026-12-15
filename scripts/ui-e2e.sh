@@ -33,7 +33,7 @@ PG=${FAIR_UI_PG:-fairpg}
 NATS=${FAIR_UI_NATS:-fairnats}
 PORT=${FAIR_UI_PORT:-8099}
 NAME=${FAIR_UI_NAME:-fair-ui}
-export FAIR_UI_URL="http://localhost:$PORT"
+export FAIR_UI_URL="${FAIR_UI_URL:-http://localhost:$PORT}"
 docker start "$PG" "$NATS" >/dev/null
 docker rm -f "$NAME-harness" "$NAME-engine" >/dev/null 2>&1 || true
 docker build -q --target engine -t fair-engine:ui . >/dev/null
@@ -42,11 +42,12 @@ docker volume create "$NAME-engine" >/dev/null
 docker run --rm -v "$NAME-engine:/v" --entrypoint /bin/chown fair-dbtest 65532:65532 /v
 docker run -d --name "$NAME-engine" --network none --read-only --cap-drop ALL -v "$NAME-engine:/run/engine" \
   fair-engine:ui serve --socket /run/engine/engine.sock --workers 2 >/dev/null
-docker run -d --name "$NAME-harness" --network "$NETWORK" -p "$PORT:8099" \
+docker run -d --name "$NAME-harness" --network "$NETWORK" -p "${FAIR_UI_BIND:-127.0.0.1}:$PORT:8099" \
   -v "$HOSTPATH:/src" -v fair-gocache:/root/.cache -v fair-gomod:/go/pkg/mod -v "$NAME-engine:/run/engine" -w /src \
   -e PGHOST="$PG" -e PGUSER=postgres -e PGPASSWORD=pgtest -e FAIR_TEST_PG=1 -e FAIR_UI_HARNESS=1 -e GOFLAGS=-buildvcs=false \
   -e FAIR_UI_ENGINE_SOCKET=/run/engine/engine.sock -e FAIR_UI_ORIGIN="$FAIR_UI_URL" \
   -e FAIR_UI_HARNESS_MINUTES="${FAIR_UI_HARNESS_MINUTES:-}" \
+  -e FAIR_UI_DEMO_TLS="${FAIR_UI_DEMO_TLS:-}" -e FAIR_UI_DEMO_HOSTS="${FAIR_UI_DEMO_HOSTS:-}" -e FAIR_UI_DEMO_CODE="${FAIR_UI_DEMO_CODE:-}" \
   fair-dbtest go test -count=1 -timeout 30m -v -run '^TestPostureUIHarness$' ./db/tests/ >/dev/null
 cleanup() {
   touch "$ROOT/web/.harness-stop"
@@ -59,19 +60,20 @@ cleanup() {
 trap cleanup EXIT
 
 for _ in $(seq 1 150); do
-  if curl -fsS "$FAIR_UI_URL/dev/ready" >/dev/null 2>&1; then break; fi
+  if curl -fsSk "$FAIR_UI_URL/dev/ready" >/dev/null 2>&1; then break; fi
   if [ "$(docker inspect -f '{{.State.Running}}' "$NAME-harness" 2>/dev/null)" != true ]; then
     docker logs "$NAME-harness" 2>&1 | tail -30
     echo "the UI harness stopped"; exit 1
   fi
   sleep 2
 done
-curl -fsS "$FAIR_UI_URL/dev/ready" >/dev/null
+curl -fsSk "$FAIR_UI_URL/dev/ready" >/dev/null
 
 # scripts/demo.sh: leave the harness running for a person to use, not Playwright.
 if [ "${FAIR_UI_DEMO:-}" = 1 ]; then
   echo
   echo "FAIR demo is running: $FAIR_UI_URL/dev/  (sign in as a seeded user)"
+  if [ -n "${FAIR_UI_DEMO_CODE:-}" ]; then echo "Access code: $FAIR_UI_DEMO_CODE   (give it only to the people who should try it)"; fi
   echo "Test data and a stand-in sign-in; not the installer. Press Ctrl-C to stop."
   docker wait "$NAME-harness" >/dev/null || true
   exit 0

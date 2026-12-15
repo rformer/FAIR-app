@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -217,7 +218,12 @@ func TestPostureUIHarness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: demoGuard(mux), ReadHeaderTimeout: 10 * time.Second}
+	if cfg, err := demoTLS(); err != nil {
+		t.Fatal(err)
+	} else if cfg != nil {
+		lis = tls.NewListener(lis, cfg)
+	}
 	go func() { _ = srv.Serve(lis) }()
 	defer func() { _ = srv.Close() }()
 	t.Log("HARNESS READY on :8099")
