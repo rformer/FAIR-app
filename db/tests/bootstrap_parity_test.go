@@ -40,7 +40,7 @@ func (e *env) roleState(db string) string {
 			FROM pg_roles WHERE rolname = ANY(` + roles + `)`,
 		`SELECT string_agg(r.rolname || ' ' || array_to_string(s.setconfig, ','), E'\n' ORDER BY r.rolname)
 			FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole WHERE s.setdatabase = 0 AND r.rolname = ANY(` + roles + `)`,
-		`SELECT string_agg(format('%s in %s admin=%s inherit=%s set=%s by %s', m.rolname, g.rolname, am.admin_option, am.inherit_option, am.set_option, gr.rolname), E'\n' ORDER BY 1)
+		`SELECT string_agg(format('%s in %s admin=%s inherit=%s set=%s by %s', m.rolname, g.rolname, am.admin_option, am.inherit_option, am.set_option, gr.rolname), E'\n' ORDER BY m.rolname, g.rolname)
 			FROM pg_auth_members am JOIN pg_roles g ON g.oid = am.roleid JOIN pg_roles m ON m.oid = am.member JOIN pg_roles gr ON gr.oid = am.grantor
 			WHERE g.rolname = ANY(` + roles + `) OR m.rolname = ANY(` + roles + `)`,
 		`SELECT string_agg(rolname || ' ' || coalesce(split_part(rolpassword, ':', 1), 'none'), E'\n' ORDER BY rolname) FROM pg_authid WHERE rolname = ANY(` + roles + `)`,
