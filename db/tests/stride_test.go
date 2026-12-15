@@ -485,6 +485,52 @@ var strideF012 = map[string][]string{
 	},
 }
 
+// strideF014 maps F-014's design §7 rows (T-35).
+var strideF014 = map[string][]string{
+	"S, T: a tampered, substituted or foreign-key-signed release, chart or package is installed | `fairctl` verifies the manifest, `SHA256SUMS`, `package-manifest.json`, every image's signature and attestations offline with the release key before acting; images by digest; the gate refuses a chart or package that differs from the manifest": {
+		"internal/releaseverify:TestSTRIDEF014Verify", "internal/releaseverify:TestVerifyMatchesVerifyRelease",
+	},
+	"T: chart values or a bare `helm install` weaken the reference hardening | Templates are the reference render; closed values schema with no security fields; every option combination checked in the gate; in-cluster preflight hook": {
+		"internal/fleet:TestSTRIDEF014ChartValues", "internal/chartgate:TestChartOptionsPassChecks", "internal/fleet:TestChartMatchesFleet",
+	},
+	"E: preflight accepts what drift would report, or the reverse | One check implementation over the same objects (overlay reader); parity over every distribution fixture": {
+		"internal/preflight:TestPreflightMatchesDrift",
+	},
+	"E: an override hides an insecure deployment | Hard floor without override, none in SaaS; overrides named, reasoned, high severity, expiring deployment exceptions in the POA&M; re-checked at expiry; upgrade refuses an expired failing one": {
+		"db/tests:TestSTRIDEF014Overrides",
+	},
+	"I: generated credentials leak through output, values, Helm records, ConfigMaps, reports or logs | FIPS random source; delivered only to the key store; decisions refuse secrets; SCRAM verifiers to the database; scans after install": {
+		"internal/credentials:TestSTRIDEF014NoSecrets", "internal/installer:TestDecisionsRefuseSecrets",
+	},
+	"S, E: a forged, altered or other installation's licence is accepted, or the licence disables a control | Dedicated KMS licence key; offline verification with embedded keys; installation and mode binding; the gate's list proven free of security routes; the licence never touches settings": {
+		"internal/license:TestSTRIDEF014License", "internal/server:TestLicenseNeverGatesSecurity",
+	},
+	"D: a lapsed licence stops governance or holds data | The limited state refuses only OQ9's creations; sign-in, reads, exports, audit, posture, acceptances, notifications and backups continue; nothing deleted or hidden": {
+		"db/tests:TestLicenseLimitedState",
+	},
+	"T, D: an upgrade from an unsupported release, a downgrade or a failed migration loses data | Window and downgrade refused; verified backup within 24 hours; expand–contract; rollback to the previous images": {
+		"internal/upgrade:TestSTRIDEF014Upgrade", "db/tests:TestUpgradeFromPreviousReleases",
+	},
+	"I: backups expose data or keys | AES-256-GCM under the customer's backup key; keys only in the separately encrypted key snapshot, never beside the data; destinations without credentials in records": {
+		"internal/backup:TestSTRIDEF014BackupConfidentiality",
+	},
+	"T: an altered backup is restored, or a restore shortens retention or releases holds | Manifest signature and chunk digests before use; retain-until and holds re-applied, never shorter; installation closed until AC-38's checks pass": {
+		"db/tests:TestSTRIDEF014Restore",
+	},
+	"R, T: a restore is used to disguise deleting audit records | A gap is accepted only with a gap row whose external checkpoint copies verify and chain from the restored head; numbers never reused; any other gap fails": {
+		"db/tests:TestSTRIDEF014RestoreGap",
+	},
+	"T, R: uninstall or decommissioning destroys retained evidence | Uninstall keeps data; destruction a separate, confirmed step naming the installation; refused within retention or under hold; keys last, public keys kept; signed record": {
+		"internal/decommission:TestSTRIDEF014Decommission",
+	},
+	"E: the installer or its hooks leave cluster-wide rights behind | Hook RBAC read-only and deleted with the hook; the running platform holds no cluster-wide write rights; the operator's writes confined to `fair-data`; RBAC hashed in the manifest": {
+		"internal/chartgate:TestSTRIDEF014ClusterRights",
+	},
+	"I: an air-gapped installation reaches outside | Everything in the package; `no_egress` preflight; CI installs, upgrades and restores with no egress; nothing calls the vendor": {
+		"cmd/fairctl:TestSTRIDEF014NoEgress",
+	},
+}
+
 // The threat tables and the suites agree: every row has tests, every test
 // exists and is run by make test-stride, and no mapping names a row the
 // design no longer has. Runs without a database.
@@ -520,6 +566,7 @@ func TestSTRIDECatalog(t *testing.T) {
 		{"F-011-integrations", "## 7.", 9, strideF011},
 		{"F-013-control-frameworks", "## 7.", 8, strideF013},
 		{"F-012-platform-engineering", "## 6.", 10, strideF012},
+		{"F-014-distribution-installer", "## 7.", 14, strideF014},
 	} {
 		rows := threatRows(t, filepath.Join(root, "specs", "features", c.feature, "design.md"), c.section)
 		if len(rows) < c.min {
