@@ -48,7 +48,7 @@ docker run -d --name "$NAME-harness" --network "$NETWORK" -p "${FAIR_UI_BIND:-12
   -e FAIR_UI_ENGINE_SOCKET=/run/engine/engine.sock -e FAIR_UI_ORIGIN="$FAIR_UI_URL" \
   -e FAIR_UI_HARNESS_MINUTES="${FAIR_UI_HARNESS_MINUTES:-}" \
   -e FAIR_UI_DEMO_TLS="${FAIR_UI_DEMO_TLS:-}" -e FAIR_UI_DEMO_HOSTS="${FAIR_UI_DEMO_HOSTS:-}" -e FAIR_UI_DEMO_CODE="${FAIR_UI_DEMO_CODE:-}" \
-  fair-dbtest go test -count=1 -timeout 30m -v -run '^TestPostureUIHarness$' ./db/tests/ >/dev/null
+  fair-dbtest go test -count=1 -timeout "$(( ${FAIR_UI_HARNESS_MINUTES:-20} + 10 ))m" -v -run '^TestPostureUIHarness$' ./db/tests/ >/dev/null
 cleanup() {
   touch "$ROOT/web/.harness-stop"
   docker wait "$NAME-harness" >/dev/null 2>&1 || true
