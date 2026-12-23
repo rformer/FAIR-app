@@ -286,8 +286,7 @@ break_glass:
   audit_storage_quota: 10Gi
 hosts:
   platform: fair.kind.test
-  keycloak: id.kind.test
-  ingress_cidr: 172.16.0.0/12
+` + k.keycloakHost() + `  ingress_cidr: 172.16.0.0/12
   api_server_cidr: ` + node + `
 ` + k.internalCIDRs() + `registry: ` + k.regKind + `/fair
 openshift: ` + strconv.FormatBool(p.Distribution == "openshift") + `

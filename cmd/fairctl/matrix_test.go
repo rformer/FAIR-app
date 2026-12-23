@@ -275,6 +275,15 @@ func isIPv4CIDR(s string) (bool, error) {
 	return ip.To4() != nil, nil
 }
 
+// keycloakHost is the hosts.keycloak line: only with the bundled Keycloak
+// (the decisions file refuses it otherwise).
+func (k *kindEnv) keycloakHost() string {
+	if k.p.Deps == depsBundled {
+		return "  keycloak: id.kind.test\n"
+	}
+	return ""
+}
+
 // idpDecisions is the idp section: the bundled Keycloak, or (brought) a
 // SAML IdP by metadata (the bundled Keycloak needs the bundled PostgreSQL).
 func (k *kindEnv) idpDecisions(dir string) string {

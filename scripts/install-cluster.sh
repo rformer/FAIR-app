@@ -159,7 +159,9 @@ spec:
 ---
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
-metadata: { name: local-path }
+metadata:
+  name: local-path
+  annotations: { storageclass.kubernetes.io/is-default-class: "true" }
 provisioner: rancher.io/local-path
 volumeBindingMode: WaitForFirstConsumer
 reclaimPolicy: Delete
@@ -198,6 +200,8 @@ REG
   chmod 0600 "$dir/kubeconfig"
   export KUBECONFIG=$dir/kubeconfig
   wait_for 900 kubectl get --raw /readyz
+  # The node object appears a little after readyz; waiting on none fails at once.
+  wait_for 900 sh -c 'test -n "$(kubectl get nodes -o name)"'
   kubectl wait --for=condition=Ready node --all --timeout=900s
   local node
   node=$(sudo podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$MS")
